@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 
+use crate::manifest::lenient;
+use crate::responses::ResponseError;
+use crate::subtitles::parse_embedded_subtitles;
 use duckly_model::{
-    Parsed, ProviderId, StreamAttrs, StreamCandidate, StreamHints, StreamId, StreamSource, Warning,
+    Parsed, ProviderId, StreamAttrs, StreamCandidate, StreamHints, StreamId, StreamSource,
+    SubtitleCandidate, Warning,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
-
-use crate::manifest::lenient;
-use crate::responses::ResponseError;
 
 #[derive(Deserialize)]
 struct RawStreams {
@@ -128,6 +129,7 @@ fn build(
     raw_name: Option<String>,
     raw_title: Option<String>,
     hints: StreamHints,
+    embedded_subtitles: Vec<SubtitleCandidate>,
 ) -> StreamCandidate {
     StreamCandidate {
         id: stream_id(provider, &source, raw_name.as_deref()),
@@ -137,7 +139,7 @@ fn build(
         raw_title,
         attrs: StreamAttrs::default(),
         hints,
-        embedded_subtitles: Vec::new(),
+        embedded_subtitles,
     }
 }
 
@@ -155,16 +157,20 @@ fn parse_one(
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let subtitles = parse_embedded_subtitles(&value, provider, path, warnings);
             return build(
                 provider,
                 StreamSource::Unknown(value),
                 name,
                 None,
                 StreamHints::default(),
+                subtitles,
             );
         }
     };
 
+    // Must come before `value` can be moved into `Unknown` below.
+    let embedded_subtitles = parse_embedded_subtitles(&value, provider, path, warnings);
     let sources: Vec<String> = lenient(raw.sources.take(), &format!("{path}.sources"), warnings);
     let source = match source_of(&raw, path, sources) {
         Ok(source) => source,
@@ -201,6 +207,7 @@ fn parse_one(
         raw.name,
         raw.description.or(raw.title),
         hints,
+        embedded_subtitles,
     )
 }
 

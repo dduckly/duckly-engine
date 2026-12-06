@@ -18,6 +18,7 @@ name = "duckly-cli"
 version = "0.1.0"
 dependencies = [
  "duckly-model",
+ "duckly-ports",
  "duckly-stremio",
  "serde_json",
  "url",
@@ -30,6 +31,14 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "duckly-ports"
+version = "0.1.0"
+dependencies = [
+ "duckly-model",
+ "thiserror",
 ]
 
 [[package]]

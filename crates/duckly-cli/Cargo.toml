@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 duckly-model = { path = "../duckly-model" }
+duckly-ports = { version = "0.1.0", path = "../duckly-ports" }
 duckly-stremio = { version = "0.1.0", path = "../duckly-stremio" }
 serde_json = "1.0.154"
 url = "2.5.9"
