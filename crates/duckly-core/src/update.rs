@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use duckly_model::{Extras, FailureKind, NotEligibleReason, Parsed, QueryId, RequestId};
+use duckly_model::{
+    Extras, FailureKind, NotEligibleReason, Parsed, ProviderId, QueryId, RequestId,
+};
 use duckly_ports::{ProviderError, ProviderRequest, ProviderResponse};
 use duckly_protocol::{Command, QueryKind};
 
-use crate::{Effect, Inflight, Msg, Outcome, Query, State, Target};
+use crate::{Effect, Inflight, Job, Msg, Outcome, Query, State, Target};
 
 /// Applies one message. Synchronous, deterministic, no I/O.
 pub fn update(state: &mut State, msg: Msg, _now: Instant) -> Vec<Effect> {
@@ -68,13 +70,16 @@ fn subscribe(state: &mut State, id: QueryId, kind: QueryKind) -> Vec<Effect> {
 
     for (target, request) in planned {
         let req = state.alloc_req();
-        effects.push(Effect::Fetch {
+        let job = Job {
             req,
             provider: target.provider.clone(),
             request,
             timeout: state.cfg.request_timeout,
-        });
+        };
         state.inflight.insert(req, Inflight { query: id, target });
+        state
+            .sched
+            .enqueue(job, state.cfg.max_per_provider, &mut effects);
     }
     state.queries.insert(id, Query { kind, targets });
     effects
@@ -84,21 +89,32 @@ fn unsubscribe(state: &mut State, id: QueryId) -> Vec<Effect> {
     if state.queries.remove(&id).is_none() {
         return Vec::new();
     }
-    let mut cancelled: Vec<RequestId> = state
+    let mut mine: Vec<(RequestId, ProviderId)> = state
         .inflight
         .iter()
         .filter(|(_, flight)| flight.query == id)
-        .map(|(req, _)| *req)
+        .map(|(req, flight)| (*req, flight.target.provider.clone()))
         .collect();
     // HashMap order is random; sorting keeps the effects deterministic.
-    cancelled.sort();
-    for req in &cancelled {
-        state.inflight.remove(req);
+    mine.sort();
+
+    let mut effects = Vec::new();
+    // First drop queued jobs, so freeing a slot below cannot start one of them.
+    mine.retain(|(req, provider)| {
+        let was_queued = state.sched.drop_queued(provider, *req);
+        if was_queued {
+            state.inflight.remove(req);
+        }
+        !was_queued
+    });
+    // What is left is running: cancel it and free its slot.
+    let max = state.cfg.max_per_provider;
+    for (req, provider) in mine {
+        state.inflight.remove(&req);
+        effects.push(Effect::Cancel { req });
+        state.sched.finish(&provider, req, max, &mut effects);
     }
-    cancelled
-        .into_iter()
-        .map(|req| Effect::Cancel { req })
-        .collect()
+    effects
 }
 
 fn response(
@@ -110,8 +126,14 @@ fn response(
     let Some(flight) = state.inflight.remove(&req) else {
         return Vec::new();
     };
+    // The slot is free again: the next queued job for this provider may start.
+    let mut effects = Vec::new();
+    let max = state.cfg.max_per_provider;
+    state
+        .sched
+        .finish(&flight.target.provider, req, max, &mut effects);
     let Some(query) = state.queries.get_mut(&flight.query) else {
-        return Vec::new();
+        return effects;
     };
 
     // Warnings are dropped for now; per-provider diagnostics come later.
@@ -126,5 +148,5 @@ fn response(
         Err(error) => Outcome::Failed(error.kind),
     };
     query.targets.insert(flight.target, outcome);
-    Vec::new()
+    effects
 }

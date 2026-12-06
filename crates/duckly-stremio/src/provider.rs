@@ -138,9 +138,8 @@ fn parse_response(
             ..
         } => parse_catalog(body, provider, content_type, extras.skip.unwrap_or(0))
             .map(|p| p.map(ProviderResponse::Catalog)),
-        ProviderRequest::Meta(media) => {
-            parse_meta(body, provider, &media.content_type).map(|p| p.map(ProviderResponse::Meta))
-        }
+        ProviderRequest::Meta(media) => parse_meta(body, provider, &media.content_type)
+            .map(|p| p.map(|details| ProviderResponse::Meta(Box::new(details)))),
         ProviderRequest::Streams(_) => {
             parse_streams(body, provider).map(|p| p.map(ProviderResponse::Streams))
         }

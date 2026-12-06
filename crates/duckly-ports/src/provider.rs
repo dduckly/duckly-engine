@@ -40,8 +40,8 @@ pub enum ProviderRequest {
 pub enum ProviderResponse {
     /// Answer to `Catalog`.
     Catalog(Page<MediaPreview>),
-    /// Answer to `Meta`.
-    Meta(MediaDetails),
+    /// Answer to `Meta`. Boxed: details are much bigger than the other variants.
+    Meta(Box<MediaDetails>),
     /// Answer to `Streams`.
     Streams(Vec<StreamCandidate>),
     /// Answer to `Subtitles`.

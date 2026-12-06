@@ -20,9 +20,11 @@ use url::Url;
 
 const MANIFEST: &str = r#"{
   "id": "org.example.addon", "version": "1.0.0", "name": "Example Addon",
-  "resources": ["catalog"], "types": ["movie"],
-  "catalogs": [ { "type": "movie", "id": "top",
-                  "extra": [ { "name": "search", "isRequired": true } ] } ]
+  "resources": ["catalog"], "types": ["movie", "series"],
+  "catalogs": [
+    { "type": "movie", "id": "top", "extra": [ { "name": "search", "isRequired": true } ] },
+    { "type": "series", "id": "top", "extra": [ { "name": "search", "isRequired": true } ] }
+  ]
 }"#;
 
 const CATALOG: &str = r#"{ "metas": [
@@ -129,6 +131,12 @@ fn print_query(state: &State, id: QueryId) {
     println!("  pending: {}", query.pending());
 }
 
+fn print_load(state: &State) {
+    for (provider, running, queued) in state.sched.load() {
+        println!("  {provider}: running {running}, queued {queued}");
+    }
+}
+
 fn search(id: u64, text: &str) -> Msg {
     Msg::Cmd(Command::Subscribe {
         id: QueryId(id),
@@ -151,8 +159,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         entry.enabled = false;
     }
 
-    println!("search \"example\":");
+    // One request at a time per provider, so the queue becomes visible.
+    state.cfg.max_per_provider = 1;
+
+    println!("search \"example\" (max 1 per provider):");
     let effects = update(&mut state, search(1, "example"), Instant::now());
+    print_load(&state);
     run(&mut state, &providers, effects);
     print_query(&state, QueryId(1));
 
@@ -165,10 +177,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     for effect in update(&mut state, unsubscribe, Instant::now()) {
         println!("  effect: {}", short(&effect));
     }
+    print_load(&state);
 
     // The runtime may still deliver an answer for a cancelled request. It must be ignored.
     let late = Msg::Response {
-        req: RequestId(5),
+        req: RequestId(9),
         elapsed: Duration::from_millis(900),
         result: Err(ProviderError::new(FailureKind::HttpStatus(500), "late")),
     };

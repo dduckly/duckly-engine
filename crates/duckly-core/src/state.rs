@@ -9,17 +9,22 @@ use duckly_model::{
 };
 use duckly_protocol::QueryKind;
 
+use crate::Scheduler;
+
 /// Tunable numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// How long one provider request may take.
     pub request_timeout: Duration,
+    /// How many requests may run at once per provider.
+    pub max_per_provider: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             request_timeout: Duration::from_secs(8),
+            max_per_provider: 4,
         }
     }
 }
@@ -106,8 +111,10 @@ pub struct State {
     pub providers: BTreeMap<ProviderId, ProviderEntry>,
     /// Live queries.
     pub queries: BTreeMap<QueryId, Query>,
-    /// Sent requests. A response whose id is missing here is stale and gets dropped.
+    /// Sent or queued requests. A response whose id is missing here is stale and gets dropped.
     pub inflight: HashMap<RequestId, Inflight>,
+    /// Per-provider concurrency limit.
+    pub sched: Scheduler,
     /// Tunable numbers.
     pub cfg: Config,
 }
