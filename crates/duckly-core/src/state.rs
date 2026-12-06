@@ -1,7 +1,7 @@
 //! Everything the reducer knows. Plain data, no I/O.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duckly_model::{
     FailureKind, MediaPreview, NotEligibleReason, ProviderDescriptor, ProviderId, QueryId,
@@ -18,6 +18,8 @@ pub struct Config {
     pub request_timeout: Duration,
     /// How many requests may run at once per provider.
     pub max_per_provider: usize,
+    /// How long a search waits for slow providers.
+    pub search_deadline: Duration,
 }
 
 impl Default for Config {
@@ -25,6 +27,7 @@ impl Default for Config {
         Self {
             request_timeout: Duration::from_secs(8),
             max_per_provider: 4,
+            search_deadline: Duration::from_secs(8),
         }
     }
 }
@@ -79,6 +82,8 @@ pub struct Query {
     pub kind: QueryKind,
     /// One outcome per target, sorted so output is stable.
     pub targets: BTreeMap<Target, Outcome>,
+    /// When the query stops waiting. `None` once nothing is pending.
+    pub deadline: Option<Instant>,
 }
 
 impl Query {

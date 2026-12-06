@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use duckly_core::{Effect, Msg, Outcome, State, update};
+use duckly_core::{Effect, Msg, Outcome, State, TimerId, update};
 use duckly_model::{FailureKind, ProviderDescriptor, ProviderId, QueryId, RequestId};
 use duckly_ports::{
     HttpRequest, HttpResponse, HttpTransport, Limits, Provider, ProviderError, RequestCtx, Timings,
@@ -82,11 +82,19 @@ fn short(effect: &Effect) -> String {
     match effect {
         Effect::Fetch { req, provider, .. } => format!("fetch #{req} -> {provider}"),
         Effect::Cancel { req } => format!("cancel #{req}"),
+        Effect::SetTimer { id, .. } => format!("set timer {id:?}"),
+        Effect::CancelTimer(id) => format!("cancel timer {id:?}"),
     }
 }
 
 /// A tiny stand-in for duckly-engine: runs effects one by one, synchronously.
-fn run(state: &mut State, providers: &BTreeMap<ProviderId, Arc<dyn Provider>>, first: Vec<Effect>) {
+/// Providers listed in `silent` never answer, as if they hung.
+fn run(
+    state: &mut State,
+    providers: &BTreeMap<ProviderId, Arc<dyn Provider>>,
+    silent: &[&str],
+    first: Vec<Effect>,
+) {
     let mut queue: VecDeque<Effect> = first.into();
     while let Some(effect) = queue.pop_front() {
         println!("  effect: {}", short(&effect));
@@ -99,6 +107,10 @@ fn run(state: &mut State, providers: &BTreeMap<ProviderId, Arc<dyn Provider>>, f
         else {
             continue;
         };
+        if silent.contains(&provider.as_str()) {
+            println!("    ({provider} does not answer)");
+            continue;
+        }
         let Some(p) = providers.get(&provider) else {
             continue;
         };
@@ -162,11 +174,30 @@ fn main() -> Result<(), Box<dyn Error>> {
     // One request at a time per provider, so the queue becomes visible.
     state.cfg.max_per_provider = 1;
 
-    println!("search \"example\" (max 1 per provider):");
-    let effects = update(&mut state, search(1, "example"), Instant::now());
+    println!("search \"example\" (max 1 per provider, b hangs):");
+    let t0 = Instant::now();
+    let effects = update(&mut state, search(1, "example"), t0);
     print_load(&state);
-    run(&mut state, &providers, effects);
+    run(&mut state, &providers, &["stremio:b"], effects);
     print_query(&state, QueryId(1));
+
+    // We drive the clock by hand: the reducer only knows the `now` we pass in.
+    let deadline = Msg::Timer(TimerId::Deadline(QueryId(1)));
+    let early = t0
+        .checked_add(Duration::from_secs(1))
+        .ok_or("clock overflow")?;
+    let effects = update(&mut state, deadline.clone(), early);
+    println!("timer at +1 s (too early): {} effects", effects.len());
+
+    let past = t0
+        .checked_add(Duration::from_secs(9))
+        .ok_or("clock overflow")?;
+    println!("timer at +9 s:");
+    for effect in update(&mut state, deadline, past) {
+        println!("  effect: {}", short(&effect));
+    }
+    print_query(&state, QueryId(1));
+    print_load(&state);
 
     println!("subscribe and leave right away:");
     let effects = update(&mut state, search(2, "other"), Instant::now());

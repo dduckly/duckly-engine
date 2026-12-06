@@ -5,7 +5,7 @@ mod scheduler;
 mod state;
 mod update;
 
-pub use msg::{Effect, Msg};
+pub use msg::{Effect, Msg, TimerId};
 pub use scheduler::{Job, Scheduler};
 pub use state::{Config, Inflight, Outcome, ProviderEntry, Query, State, Target};
 pub use update::update;

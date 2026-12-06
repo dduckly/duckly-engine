@@ -1,12 +1,19 @@
 //! What goes into the reducer (`Msg`) and what comes out (`Effect`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use duckly_model::{Parsed, ProviderId, RequestId};
+use duckly_model::{Parsed, ProviderId, QueryId, RequestId};
 use duckly_ports::{ProviderError, ProviderRequest, ProviderResponse};
 use duckly_protocol::Command;
 
-/// Something that happened: a client command or a finished request.
+/// Names a timer, so the runtime can fire or cancel it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TimerId {
+    /// A query stops waiting for slow providers.
+    Deadline(QueryId),
+}
+
+/// Something that happened: a client command, a finished request or a timer.
 #[derive(Debug, Clone)]
 pub enum Msg {
     /// A command from a client.
@@ -20,6 +27,8 @@ pub enum Msg {
         /// The answer.
         result: Result<Parsed<ProviderResponse>, ProviderError>,
     },
+    /// A timer set with `Effect::SetTimer` fired.
+    Timer(TimerId),
 }
 
 /// Something the runtime must do. The reducer only describes it.
@@ -41,4 +50,13 @@ pub enum Effect {
         /// Which request.
         req: RequestId,
     },
+    /// Send `Msg::Timer(id)` at `at`.
+    SetTimer {
+        /// Which timer.
+        id: TimerId,
+        /// When to fire.
+        at: Instant,
+    },
+    /// Forget a timer that has not fired yet.
+    CancelTimer(TimerId),
 }
