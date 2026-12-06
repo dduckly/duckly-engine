@@ -36,12 +36,23 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "duckly-core",
  "duckly-model",
  "duckly-ports",
+ "duckly-protocol",
  "duckly-stremio",
  "futures",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "duckly-core"
+version = "0.1.0"
+dependencies = [
+ "duckly-model",
+ "duckly-ports",
+ "duckly-protocol",
 ]
 
 [[package]]
@@ -62,6 +73,14 @@ dependencies = [
  "duckly-model",
  "thiserror",
  "url",
+]
+
+[[package]]
+name = "duckly-protocol"
+version = "0.1.0"
+dependencies = [
+ "duckly-model",
+ "serde",
 ]
 
 [[package]]

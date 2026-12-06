@@ -1,0 +1,13 @@
+[package]
+name = "duckly-protocol"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+duckly-model = { path = "../duckly-model" }
+serde = { version = "1.0.229", features = ["derive"] }
+
+[lints]
+workspace = true

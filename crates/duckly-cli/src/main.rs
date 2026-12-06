@@ -1,31 +1,28 @@
-//! Developer CLI for duckly. For now a scratch pad that exercises the adapters.
+//! Developer CLI for duckly. For now a scratch pad that drives the core by hand.
 
+use std::collections::{BTreeMap, VecDeque};
+use std::error::Error;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use duckly_model::{
-    ContentType, Extras, MediaRef, Parsed, ProviderId, RequestId, SubtitleHints, VideoRef,
-};
+use duckly_core::{Effect, Msg, Outcome, State, update};
+use duckly_model::{FailureKind, ProviderDescriptor, ProviderId, QueryId, RequestId};
 use duckly_ports::{
-    HttpRequest, HttpResponse, HttpTransport, Limits, Provider, ProviderError, ProviderRequest,
-    ProviderResponse, RequestCtx, Timings, TransportError,
+    HttpRequest, HttpResponse, HttpTransport, Limits, Provider, ProviderError, RequestCtx, Timings,
+    TransportError,
 };
+use duckly_protocol::{Command, QueryKind};
 use duckly_stremio::{StremioProvider, base_url, parse_manifest, to_descriptor};
 use futures::executor::block_on;
 use url::Url;
 
 const MANIFEST: &str = r#"{
   "id": "org.example.addon", "version": "1.0.0", "name": "Example Addon",
-  "resources": ["catalog", "meta", "stream", "subtitles"],
-  "types": ["movie"], "idPrefixes": ["tt"],
-  "catalogs": [
-    { "type": "movie", "id": "top", "name": "Top Movies",
-      "extra": [ { "name": "search" }, { "name": "skip" } ] },
-    { "type": "movie", "id": "by-genre",
-      "extra": [ { "name": "genre", "isRequired": true, "options": ["Drama", "Comedy"] } ] }
-  ]
+  "resources": ["catalog"], "types": ["movie"],
+  "catalogs": [ { "type": "movie", "id": "top",
+                  "extra": [ { "name": "search", "isRequired": true } ] } ]
 }"#;
 
 const CATALOG: &str = r#"{ "metas": [
@@ -33,147 +30,156 @@ const CATALOG: &str = r#"{ "metas": [
   { "id": "tt0000002", "type": "movie", "name": "Another Film" }
 ] }"#;
 
-const META: &str = r#"{ "meta": { "id": "tt0000001", "type": "movie", "name": "Example Film" } }"#;
-
-const STREAMS: &str = r#"{ "streams": [
-  { "url": "https://example.invalid/v/1.mp4", "name": "Example 1080p" },
-  { "url": "https://example.invalid/v/2.mp4", "name": "Example 720p" }
-] }"#;
-
-/// Answers from memory by path and counts how often it was called.
-#[derive(Default)]
-struct FakeTransport {
-    calls: AtomicUsize,
-}
+/// Addon `a` finds things, `b` is down, `c` finds nothing, `d` will be disabled.
+struct FakeTransport;
 
 #[async_trait]
 impl HttpTransport for FakeTransport {
     async fn get(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
         let path = req.url.path();
-        let json = "application/json";
-        let (status, content_type, body) = if path.ends_with("/manifest.json") {
-            (200, json, MANIFEST)
-        } else if path.contains("/catalog/movie/top") {
-            (200, json, CATALOG)
-        } else if path.ends_with("/meta/movie/tt0000001.json") {
-            (200, json, META)
-        } else if path.ends_with("/meta/movie/tt0000009.json") {
-            (200, "text/html", "<html>please log in</html>")
-        } else if path.ends_with("/stream/movie/tt0000001.json") {
-            (200, json, STREAMS)
-        } else if path.ends_with("/stream/movie/tt0000002.json") {
-            (503, json, "{}")
+        let (status, body) = if path.ends_with("/manifest.json") {
+            (200, MANIFEST)
+        } else if path.starts_with("/a/catalog/") {
+            (200, CATALOG)
+        } else if path.starts_with("/b/catalog/") {
+            (503, "{}")
+        } else if path.starts_with("/c/catalog/") {
+            (200, r#"{ "metas": [] }"#)
         } else {
-            (404, json, "{}")
+            (404, "{}")
         };
         Ok(HttpResponse {
             status,
-            headers: vec![("Content-Type".to_string(), content_type.to_string())],
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
             body: Bytes::from_static(body.as_bytes()),
             timings: Timings::default(),
         })
     }
 }
 
-fn describe(result: Result<Parsed<ProviderResponse>, ProviderError>) -> String {
-    match result {
-        Ok(parsed) => {
-            let what = match &parsed.value {
-                ProviderResponse::Catalog(page) => {
-                    format!("{} items, next_skip={:?}", page.items.len(), page.next_skip)
-                }
-                ProviderResponse::Meta(details) => format!("\"{}\"", details.title),
-                ProviderResponse::Streams(streams) => format!("{} streams", streams.len()),
-                ProviderResponse::Subtitles(subs) => format!("{} subtitles", subs.len()),
-                _ => "other response".to_string(),
-            };
-            format!("ok   {what} (warnings: {})", parsed.warnings.len())
-        }
-        Err(e) => format!(
-            "fail {:?} | {e} | counts against health: {}",
-            e.kind,
-            e.kind.counts_against_health()
-        ),
+/// Install by hand for now: fetch the manifest, parse it, build a provider.
+fn install(
+    transport: &Arc<FakeTransport>,
+    name: &str,
+) -> Result<(ProviderDescriptor, Arc<dyn Provider>), Box<dyn Error>> {
+    let url = format!("https://addons.example.invalid/{name}/manifest.json");
+    let request = HttpRequest::get(Url::parse(&url)?, Limits::manifest());
+    let response = block_on(transport.get(request))?;
+    let manifest = parse_manifest(&response.body)?;
+    let id = ProviderId::new(format!("stremio:{name}"));
+    let descriptor = to_descriptor(&manifest.value, id);
+    let provider: Arc<dyn Provider> = Arc::new(StremioProvider::new(
+        descriptor.clone(),
+        base_url(&url)?,
+        transport.clone(),
+    ));
+    Ok((descriptor, provider))
+}
+
+fn short(effect: &Effect) -> String {
+    match effect {
+        Effect::Fetch { req, provider, .. } => format!("fetch #{req} -> {provider}"),
+        Effect::Cancel { req } => format!("cancel #{req}"),
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let transport = Arc::new(FakeTransport::default());
-    let manifest_url = "https://host.example.invalid/secret-token/manifest.json";
-
-    // Install, by hand for now: fetch the manifest, parse it, build the descriptor.
-    let request = HttpRequest::get(Url::parse(manifest_url)?, Limits::manifest());
-    let response = block_on(transport.get(request))?;
-    let manifest = parse_manifest(&response.body)?;
-    let descriptor = to_descriptor(&manifest.value, ProviderId::new("stremio:example"));
-
-    let provider: Arc<dyn Provider> = Arc::new(StremioProvider::new(
-        descriptor,
-        base_url(manifest_url)?,
-        transport.clone(),
-    ));
-    println!("provider: {}", provider.descriptor().name);
-
-    let movie = ContentType::movie();
-    let catalog = |id: &str, extras: Extras| ProviderRequest::Catalog {
-        content_type: movie.clone(),
-        catalog_id: id.to_string(),
-        extras,
-    };
-    let requests = [
-        ("catalog top", catalog("top", Extras::default())),
-        (
-            "catalog search",
-            catalog(
-                "top",
-                Extras {
-                    search: Some("example".to_string()),
-                    skip: Some(100),
-                    ..Default::default()
-                },
-            ),
-        ),
-        ("catalog by-genre", catalog("by-genre", Extras::default())),
-        (
-            "meta",
-            ProviderRequest::Meta(MediaRef::new(movie.clone(), "tt0000001")),
-        ),
-        (
-            "meta html",
-            ProviderRequest::Meta(MediaRef::new(movie.clone(), "tt0000009")),
-        ),
-        (
-            "streams",
-            ProviderRequest::Streams(VideoRef::new(movie.clone(), "tt0000001")),
-        ),
-        (
-            "streams down",
-            ProviderRequest::Streams(VideoRef::new(movie.clone(), "tt0000002")),
-        ),
-        (
-            "subtitles",
-            ProviderRequest::Subtitles {
-                video: VideoRef::new(movie.clone(), "tt0000001"),
-                hints: SubtitleHints {
-                    filename: Some("Example.Film.1999.mkv".to_string()),
-                    ..Default::default()
-                },
-            },
-        ),
-    ];
-
-    for (i, (name, request)) in requests.into_iter().enumerate() {
-        let ctx = RequestCtx {
-            request_id: RequestId(u64::try_from(i).unwrap_or(u64::MAX)),
+/// A tiny stand-in for duckly-engine: runs effects one by one, synchronously.
+fn run(state: &mut State, providers: &BTreeMap<ProviderId, Arc<dyn Provider>>, first: Vec<Effect>) {
+    let mut queue: VecDeque<Effect> = first.into();
+    while let Some(effect) = queue.pop_front() {
+        println!("  effect: {}", short(&effect));
+        let Effect::Fetch {
+            req,
+            provider,
+            request,
+            ..
+        } = effect
+        else {
+            continue;
         };
-        let result = block_on(provider.fetch(request, &ctx));
-        println!("{name:<17} {}", describe(result));
+        let Some(p) = providers.get(&provider) else {
+            continue;
+        };
+        let started = Instant::now();
+        let result = block_on(p.fetch(request, &RequestCtx { request_id: req }));
+        let msg = Msg::Response {
+            req,
+            elapsed: started.elapsed(),
+            result,
+        };
+        queue.extend(update(state, msg, Instant::now()));
+    }
+}
+
+fn print_query(state: &State, id: QueryId) {
+    let Some(query) = state.queries.get(&id) else {
+        println!("  query {id}: gone");
+        return;
+    };
+    for (target, outcome) in &query.targets {
+        let text = match outcome {
+            Outcome::Pending => "pending".to_string(),
+            Outcome::Results(items) => format!("{} results", items.len()),
+            Outcome::Empty => "empty".to_string(),
+            Outcome::Failed(kind) => format!("failed: {kind:?}"),
+            Outcome::Skipped(reason) => format!("skipped: {reason:?}"),
+        };
+        println!("  {} {:<10} {text}", target.provider, target.catalog);
+    }
+    println!("  pending: {}", query.pending());
+}
+
+fn search(id: u64, text: &str) -> Msg {
+    Msg::Cmd(Command::Subscribe {
+        id: QueryId(id),
+        kind: QueryKind::Search {
+            text: text.to_string(),
+        },
+    })
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let transport = Arc::new(FakeTransport);
+    let mut state = State::default();
+    let mut providers = BTreeMap::new();
+    for name in ["a", "b", "c", "d"] {
+        let (descriptor, provider) = install(&transport, name)?;
+        providers.insert(descriptor.id.clone(), provider);
+        state.add_provider(descriptor);
+    }
+    if let Some(entry) = state.providers.get_mut(&ProviderId::new("stremio:d")) {
+        entry.enabled = false;
     }
 
+    println!("search \"example\":");
+    let effects = update(&mut state, search(1, "example"), Instant::now());
+    run(&mut state, &providers, effects);
+    print_query(&state, QueryId(1));
+
+    println!("subscribe and leave right away:");
+    let effects = update(&mut state, search(2, "other"), Instant::now());
+    for effect in &effects {
+        println!("  effect: {}", short(effect));
+    }
+    let unsubscribe = Msg::Cmd(Command::Unsubscribe(QueryId(2)));
+    for effect in update(&mut state, unsubscribe, Instant::now()) {
+        println!("  effect: {}", short(&effect));
+    }
+
+    // The runtime may still deliver an answer for a cancelled request. It must be ignored.
+    let late = Msg::Response {
+        req: RequestId(5),
+        elapsed: Duration::from_millis(900),
+        result: Err(ProviderError::new(FailureKind::HttpStatus(500), "late")),
+    };
+    let effects = update(&mut state, late, Instant::now());
     println!(
-        "transport calls: {}",
-        transport.calls.load(Ordering::Relaxed)
+        "  late response: {} effects, in flight: {}",
+        effects.len(),
+        state.inflight.len()
     );
+    print_query(&state, QueryId(2));
+    println!("revision: {}", state.revision);
+
     Ok(())
 }
