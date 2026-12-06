@@ -2,6 +2,8 @@
 
 mod errors;
 mod provider;
+mod transport;
 
 pub use errors::{ProviderError, TransportError};
 pub use provider::{Provider, ProviderRequest, ProviderResponse, RequestCtx};
+pub use transport::{HttpRequest, HttpResponse, HttpTransport, Limits, Timings, Trust};
