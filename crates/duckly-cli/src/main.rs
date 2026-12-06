@@ -1,8 +1,8 @@
 //! Developer CLI for duckly. For now a scratch pad that exercises the adapters.
 
-use duckly_stremio::parse_manifest;
+use duckly_model::ProviderId;
+use duckly_stremio::{parse_manifest, to_descriptor};
 
-/// Synthetic manifest with three deliberate problems.
 const MANIFEST: &str = r#"{
   "id": "org.example.addon",
   "version": "1.0.0",
@@ -10,50 +10,51 @@ const MANIFEST: &str = r#"{
   "resources": [
     "catalog",
     "meta",
-    { "name": "stream", "types": ["movie", "series"], "idPrefixes": ["tt"] },
-    42
+    { "name": "stream", "types": ["movie"], "idPrefixes": ["kitsu"] }
   ],
   "types": ["movie", "series"],
+  "idPrefixes": ["tt"],
   "catalogs": [
     { "type": "movie", "id": "top", "name": "Top Movies",
-      "extra": [ { "name": "search", "isRequired": false }, { "name": "skip" } ] },
-    { "id": "broken" }
+      "extra": [ { "name": "search" }, { "name": "skip" } ] },
+    { "type": "series", "id": "legacy",
+      "extraSupported": ["search", "skip"], "extraRequired": ["search"] },
+    { "type": "movie", "id": "by-genre",
+      "extra": [ { "name": "genre", "isRequired": true, "options": ["Drama", "Comedy"] } ] }
   ],
-  "logo": "https://example.invalid/logo.png",
-  "futureField": { "hello": "world" },
-  "behaviorHints": { "configurable": true }
+  "behaviorHints": { "adult": true }
 }"#;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let parsed = parse_manifest(MANIFEST.as_bytes())?;
-    let manifest = &parsed.value;
+    let d = to_descriptor(&parsed.value, ProviderId::new("stremio:example"));
 
-    println!("{} v{} ({})", manifest.name, manifest.version, manifest.id);
+    println!("{} ({}) v{} kind={:?}", d.name, d.id, d.version, d.kind);
 
-    println!("resources ({}):", manifest.resources.len());
-    for resource in &manifest.resources {
-        println!("  {resource:?}");
-    }
-
-    println!("catalogs ({}):", manifest.catalogs.len());
-    for catalog in &manifest.catalogs {
-        let extras: Vec<&str> = catalog.extra.iter().map(|e| e.name.as_str()).collect();
+    println!("capabilities:");
+    for cap in &d.capabilities {
+        let types: Vec<&str> = cap.types.iter().map(|t| t.as_str()).collect();
         println!(
-            "  {}/{} extras={extras:?}",
-            catalog.content_type, catalog.id
+            "  {:?} types={types:?} prefixes={:?}",
+            cap.resource, cap.id_prefixes
         );
     }
 
-    println!("configurable: {}", manifest.behavior_hints.configurable);
-    println!(
-        "unknown fields: {:?}",
-        manifest.unknown.keys().collect::<Vec<_>>()
-    );
-
-    println!("warnings ({}):", parsed.warnings.len());
-    for w in &parsed.warnings {
-        println!("  {}: {}", w.path, w.message);
+    println!("catalogs:");
+    for c in &d.catalogs {
+        let extras: Vec<String> = c
+            .extras
+            .iter()
+            .map(|e| format!("{}{}", e.name, if e.required { "*" } else { "" }))
+            .collect();
+        println!(
+            "  {} ({}) [{:?}] extras={extras:?}",
+            c.catalog_id, c.name, c.role
+        );
     }
+
+    println!("flags: {:?}", d.flags);
+    println!("warnings: {}", parsed.warnings.len());
 
     Ok(())
 }
