@@ -50,3 +50,14 @@ pub struct SubtitleCandidate {
     /// Which provider returned it, if any.
     pub provider: Option<ProviderId>,
 }
+
+/// Facts about the video file that help a provider find matching subtitles.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SubtitleHints {
+    /// Hash of the video file.
+    pub video_hash: Option<String>,
+    /// Size of the video file in bytes.
+    pub video_size: Option<u64>,
+    /// Original file name.
+    pub filename: Option<String>,
+}

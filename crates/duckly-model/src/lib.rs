@@ -26,5 +26,5 @@ pub use routing::{Eligibility, NotEligibleReason, eligible};
 pub use streams::{
     Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamSource,
 };
-pub use subtitles::{LangTag, SubOrigin, SubtitleCandidate};
+pub use subtitles::{LangTag, SubOrigin, SubtitleCandidate, SubtitleHints};
 pub use time::Timestamp;

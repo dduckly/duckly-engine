@@ -6,9 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 duckly-model = { path = "../duckly-model" }
 duckly-ports = { version = "0.1.0", path = "../duckly-ports" }
 duckly-stremio = { version = "0.1.0", path = "../duckly-stremio" }
+futures = "0.3.34"
 serde_json = "1.0.154"
 url = "2.5.9"
 

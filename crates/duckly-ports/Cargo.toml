@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = "0.1.92"
 duckly-model = { path = "../duckly-model" }
 thiserror = "2.0.21"
 
