@@ -1,39 +1,57 @@
 //! Developer CLI for duckly. For now a scratch pad that exercises the adapters.
 
-use duckly_model::{ContentType, ProviderId, ResourceKind, eligible};
-use duckly_stremio::{parse_manifest, to_descriptor};
+use duckly_model::{ContentType, ProviderId};
+use duckly_stremio::parse_meta;
 
-const MANIFEST: &str = r#"{
-  "id": "org.example.addon",
-  "version": "1.0.0",
-  "name": "Example Addon",
-  "resources": [
-    "catalog",
-    "meta",
-    { "name": "stream", "types": ["movie"], "idPrefixes": ["tt", "kitsu"] }
-  ],
-  "types": ["movie", "series"],
-  "idPrefixes": ["tt"]
-}"#;
+const SERIES: &str = r#"{ "meta": {
+  "id": "tt0000002", "type": "series", "name": "Example Show",
+  "imdbRating": 8.7, "genres": ["Drama"], "director": "A. Director",
+  "behaviorHints": { "defaultVideoId": "tt0000002:1:1" },
+  "videos": [
+    { "id": "tt0000002:1:1", "title": "Pilot",
+      "released": "1994-09-22T00:00:00.000Z", "season": 1, "episode": 1 },
+    { "id": "tt0000002:1:2", "title": "Second",
+      "released": "yesterday", "season": "1", "episode": "2" },
+    { "title": "No id" },
+    { "id": "tt0000002:2:x", "season": 2, "episode": "x" }
+  ] } }"#;
+
+const MOVIE: &str = r#"{ "meta": { "id": "tt0000001", "type": "movie", "name": "Example Film" } }"#;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let parsed = parse_manifest(MANIFEST.as_bytes())?;
-    let d = to_descriptor(&parsed.value, ProviderId::new("stremio:example"));
+    let provider = ProviderId::new("stremio:example");
+    let fallback = ContentType::movie();
 
-    let cases = [
-        (ResourceKind::Stream, "movie", "tt0000001"),
-        (ResourceKind::Stream, "series", "tt0108778:1:1"),
-        (ResourceKind::Stream, "movie", "tmdb:603"),
-        (ResourceKind::Stream, "anime", "kitsu:1"),
-        (ResourceKind::Subtitles, "movie", "tt0000001"),
-        (ResourceKind::Catalog, "movie", "anything-goes"),
-        (ResourceKind::Meta, "series", "tt0108778"),
-    ];
-
-    for (res, ty, id) in &cases {
-        let verdict = eligible(&d, res, &ContentType::new(*ty), id);
-        println!("{res:?} {ty} {id} -> {verdict:?}");
+    let parsed = parse_meta(SERIES.as_bytes(), &provider, &fallback)?;
+    let d = &parsed.value;
+    println!(
+        "{} [{}] rating={:?} genres={:?} directors={:?}",
+        d.title, d.media.content_type, d.rating_text, d.genres, d.directors
+    );
+    println!("default video: {:?}", d.default_video_id);
+    println!("videos ({}):", d.videos.len());
+    for v in &d.videos {
+        println!(
+            "  {} {:?} S={:?} E={:?} released={}",
+            v.id,
+            v.title,
+            v.season,
+            v.episode,
+            v.released.is_some()
+        );
     }
+    println!("warnings ({}):", parsed.warnings.len());
+    for w in &parsed.warnings {
+        println!("  {}: {}", w.path, w.message);
+    }
+
+    let movie = parse_meta(MOVIE.as_bytes(), &provider, &fallback)?.value;
+    println!(
+        "movie: {}, videos={}, play={}",
+        movie.title,
+        movie.videos.len(),
+        movie.movie_video().id
+    );
 
     Ok(())
 }

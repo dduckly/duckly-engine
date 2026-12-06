@@ -160,7 +160,7 @@ fn parse_items<T: DeserializeOwned>(
 }
 
 /// Converts one optional value; on failure falls back to the default and warns.
-fn lenient<T: DeserializeOwned + Default>(
+pub(crate) fn lenient<T: DeserializeOwned + Default>(
     raw: Option<Value>,
     path: &str,
     warnings: &mut Vec<Warning>,
