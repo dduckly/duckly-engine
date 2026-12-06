@@ -67,6 +67,18 @@ pub(crate) fn stream_signatures(desc: &ProviderDescriptor) -> Vec<(String, Strin
     out
 }
 
+/// Names as Stremio spells them.
+fn resource_label(resource: &ResourceKind) -> String {
+    match resource {
+        ResourceKind::Catalog => "catalog".to_string(),
+        ResourceKind::Meta => "meta".to_string(),
+        ResourceKind::Stream => "stream".to_string(),
+        ResourceKind::Subtitles => "subtitles".to_string(),
+        ResourceKind::AddonCatalog => "addon_catalog".to_string(),
+        ResourceKind::Unknown(name) => name.clone(),
+    }
+}
+
 fn build_preview(
     state: &State,
     preview_id: u64,
@@ -117,7 +129,7 @@ fn build_preview(
     let mut resources: Vec<String> = desc
         .capabilities
         .iter()
-        .map(|c| format!("{:?}", c.resource).to_lowercase())
+        .map(|c| resource_label(&c.resource))
         .collect();
     resources.dedup();
     let mut types: Vec<String> = desc

@@ -57,6 +57,7 @@ fn ms(d: Duration) -> String {
 fn describe(outcome: &AddonOutcome) -> (String, String) {
     match outcome {
         AddonOutcome::Pending => ("waiting".to_string(), String::new()),
+        AddonOutcome::Ok { count: 1, elapsed } => ("1 result".to_string(), ms(*elapsed)),
         AddonOutcome::Ok { count, elapsed } => (format!("{count} results"), ms(*elapsed)),
         AddonOutcome::Empty { elapsed } => ("nothing found".to_string(), ms(*elapsed)),
         AddonOutcome::Failed { kind, elapsed } => {
@@ -97,11 +98,24 @@ pub fn explain(view: &View, trace: &RingTrace) -> String {
             o.target,
             text
         );
-        if let Some(last) = trace.recent(&o.provider).last() {
-            line.push_str(&format!(
-                "  [last call: {} {}]",
-                last.resource, last.outcome
-            ));
+        // For failures, the provider's last call of the same resource tells more.
+        if matches!(o.outcome, AddonOutcome::Failed { .. }) {
+            let resource = if o.target.contains('/') {
+                "catalog"
+            } else {
+                o.target.as_str()
+            };
+            let last = trace
+                .recent(&o.provider)
+                .into_iter()
+                .rev()
+                .find(|e| e.resource == resource);
+            if let Some(last) = last {
+                line.push_str(&format!(
+                    "  [last {} call: {}]",
+                    last.resource, last.outcome
+                ));
+            }
         }
         lines.push(line.trim_end().to_string());
     }

@@ -61,7 +61,11 @@ fn match_score(title: &str, query: &str) -> (u8, u32) {
     if title == query {
         return (3, 1000);
     }
-    if !query.is_empty() && title.starts_with(&query) {
+    // Prefix on a word boundary: "the matrix reloaded" yes, "the matrixx show" no.
+    let word_prefix = title
+        .strip_prefix(&query)
+        .is_some_and(|rest| rest.starts_with(' '));
+    if !query.is_empty() && word_prefix {
         return (2, 1000);
     }
     // Long titles are cut, so the cost stays bounded.
@@ -76,22 +80,26 @@ fn match_score(title: &str, query: &str) -> (u8, u32) {
     )
 }
 
-/// Merges and ranks. `results` are per target; `position` gives provider priority.
+/// Merges and ranks. `results` are per target, each in the provider's own order (providers
+/// usually sort by relevance); `position` gives provider priority.
 pub fn rank_hits<'a>(
     query: &str,
     results: impl Iterator<Item = &'a [MediaPreview]>,
     position: impl Fn(&ProviderId) -> u32,
 ) -> Vec<SearchHit> {
-    let mut all: Vec<&MediaPreview> = results.flatten().collect();
+    // Remember where each item stood in its provider's list.
+    let mut all: Vec<(usize, &MediaPreview)> =
+        results.flat_map(|list| list.iter().enumerate()).collect();
     // Best provider first, so its entry is the one shown for duplicates.
-    all.sort_by_key(|p| (position(&p.provider), p.provider.clone()));
+    all.sort_by_key(|(rank, p)| (position(&p.provider), p.provider.clone(), *rank));
 
-    let mut merged: BTreeMap<String, SearchHit> = BTreeMap::new();
+    let mut merged: BTreeMap<String, (usize, SearchHit)> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
-    for preview in all {
+    for (rank, preview) in all {
         let key = canonical_key(preview);
         match merged.get_mut(&key) {
-            Some(hit) => {
+            Some((best_rank, hit)) => {
+                *best_rank = (*best_rank).min(rank);
                 if hit.provider != preview.provider && !hit.also_from.contains(&preview.provider) {
                     hit.also_from.push(preview.provider.clone());
                 }
@@ -100,34 +108,39 @@ pub fn rank_hits<'a>(
                 order.push(key.clone());
                 merged.insert(
                     key,
-                    SearchHit {
-                        media: preview.media.clone(),
-                        title: preview.title.clone(),
-                        poster: preview.poster.clone(),
-                        year_text: preview.year_text.clone(),
-                        provider: preview.provider.clone(),
-                        also_from: Vec::new(),
-                    },
+                    (
+                        rank,
+                        SearchHit {
+                            media: preview.media.clone(),
+                            title: preview.title.clone(),
+                            poster: preview.poster.clone(),
+                            year_text: preview.year_text.clone(),
+                            provider: preview.provider.clone(),
+                            also_from: Vec::new(),
+                        },
+                    ),
                 );
             }
         }
     }
 
-    let mut hits: Vec<SearchHit> = order
+    let mut hits: Vec<(usize, SearchHit)> = order
         .into_iter()
         .filter_map(|k| merged.remove(&k))
         .collect();
-    hits.sort_by_key(|hit| {
+    hits.sort_by_key(|(rank, hit)| {
         let (class, similarity) = match_score(&hit.title, query);
         (
             Reverse(class),
             Reverse(similarity),
             position(&hit.provider),
             Reverse(hit.poster.is_some()),
-            Reverse(hit.year_text.is_some()),
+            // Equal so far: keep the provider's own (relevance) order.
+            *rank,
             normalize(&hit.title),
         )
     });
+    let hits: Vec<SearchHit> = hits.into_iter().map(|(_, hit)| hit).collect();
     hits
 }
 
@@ -183,6 +196,21 @@ mod tests {
         assert_eq!(
             titles,
             ["Example", "Example Returns", "Exampel", "Unrelated Thing"]
+        );
+    }
+
+    #[test]
+    fn equal_matches_keep_the_provider_order() {
+        let list = vec![
+            preview("a", "tt1", "The Matrix Reloaded"),
+            preview("a", "tt2", "The Matrix Defence"),
+            preview("a", "tt3", "The Matrix"),
+        ];
+        let hits = rank_hits("the matrix", std::iter::once(list.as_slice()), pos);
+        let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["The Matrix", "The Matrix Reloaded", "The Matrix Defence"]
         );
     }
 
