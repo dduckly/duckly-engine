@@ -42,7 +42,6 @@ dependencies = [
  "duckly-protocol",
  "duckly-stremio",
  "futures",
- "serde_json",
  "url",
 ]
 
