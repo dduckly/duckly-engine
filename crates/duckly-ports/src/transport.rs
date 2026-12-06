@@ -7,6 +7,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use url::Url;
 
+use duckly_model::PolicyViolation;
+
 use crate::TransportError;
 
 const MIB: u64 = 1024 * 1024;
@@ -155,4 +157,31 @@ pub trait HttpTransport: Send + Sync {
     ///
     /// Must be cancel-safe: the future may be dropped at any `.await` point.
     async fn get(&self, req: HttpRequest) -> Result<HttpResponse, TransportError>;
+}
+
+/// What a URL is going to be used for; decides which schemes are allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A request to an addon (manifest, catalog, meta, stream list, subtitles list).
+    Addon,
+    /// A stream the player will open.
+    Stream,
+    /// A subtitle file or an image.
+    Media,
+}
+
+/// Where and why a URL is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VetContext {
+    /// How much the source is trusted.
+    pub trust: Trust,
+    /// What the URL is for.
+    pub purpose: Purpose,
+}
+
+/// Pure URL checks (scheme allowlist, literal-IP and hostname rules).
+/// DNS and connect-time checks live in the `HttpTransport`.
+pub trait UrlVetter: Send + Sync {
+    /// `Ok` when the URL may be used in this context.
+    fn vet(&self, url: &Url, ctx: VetContext) -> Result<(), PolicyViolation>;
 }

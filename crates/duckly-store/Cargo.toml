@@ -1,0 +1,19 @@
+[package]
+name = "duckly-store"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+duckly-model = { path = "../duckly-model" }
+duckly-ports = { path = "../duckly-ports" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+futures = "0.3.34"
+
+[lints]
+workspace = true

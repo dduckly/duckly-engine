@@ -1,0 +1,295 @@
+//! `SqliteStore`: user data in SQLite, schema versioned with `PRAGMA user_version`.
+//!
+//! Calls are synchronous inside the async methods: each is one small statement, and the
+//! engine calls the store from a single writer task, so nothing else waits on it.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use duckly_model::{ContentType, ProviderDescriptor, ProviderId, StreamId, VideoRef};
+use duckly_ports::{
+    Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
+};
+use rusqlite::{Connection, params};
+
+use crate::{MEMORY_LIMIT, store_error};
+
+/// Schema steps. Step `n` moves `user_version` from `n` to `n + 1`. Never edit a step that
+/// shipped; add a new one.
+const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE providers (
+    id            TEXT PRIMARY KEY,
+    descriptor    TEXT NOT NULL,
+    transport_url TEXT NOT NULL,
+    enabled       INTEGER NOT NULL,
+    position      INTEGER NOT NULL
+);
+CREATE TABLE progress (
+    content_type TEXT NOT NULL,
+    video_id     TEXT NOT NULL,
+    position_ms  INTEGER NOT NULL,
+    duration_ms  INTEGER,
+    watched      INTEGER NOT NULL,
+    PRIMARY KEY (content_type, video_id)
+);
+CREATE TABLE memory (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content_type TEXT NOT NULL,
+    video_id     TEXT NOT NULL,
+    stream_id    TEXT NOT NULL,
+    provider     TEXT NOT NULL,
+    binge_group  TEXT
+);
+"];
+
+/// Brings the schema up to date. Safe to run on every start.
+pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let done = usize::try_from(version).unwrap_or(0);
+    for (index, step) in MIGRATIONS.iter().enumerate().skip(done) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(step)?;
+        tx.execute_batch(&format!(
+            "PRAGMA user_version = {}",
+            index.saturating_add(1)
+        ))?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// A store backed by an SQLite file.
+#[derive(Debug)]
+pub struct SqliteStore {
+    conn: Mutex<Connection>,
+}
+
+fn to_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+fn to_u64(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+impl SqliteStore {
+    /// Opens (or creates) the database file and migrates it.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let conn = Connection::open(path).map_err(store_error)?;
+        Self::from_connection(conn)
+    }
+
+    /// A database that lives only in memory (tests).
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory().map_err(store_error)?;
+        Self::from_connection(conn)
+    }
+
+    fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
+        // WAL keeps readers and the single writer from blocking each other.
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+            .map_err(store_error)?;
+        migrate(&mut conn).map_err(store_error)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
+        self.conn
+            .lock()
+            .map_err(|_| StoreError("sqlite store lock poisoned".to_string()))
+    }
+}
+
+fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
+    let mut stmt = conn.prepare(
+        "SELECT descriptor, transport_url, enabled, position FROM providers ORDER BY position, id",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, bool>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut providers = Vec::new();
+    for row in rows {
+        let (json, transport_url, enabled, position) = row?;
+        // A row that no longer parses (older schema of the descriptor) is skipped, not fatal.
+        let Ok(descriptor) = serde_json::from_str::<ProviderDescriptor>(&json) else {
+            continue;
+        };
+        providers.push(StoredProvider {
+            descriptor,
+            transport_url,
+            enabled,
+            position: u32::try_from(position).unwrap_or(u32::MAX),
+        });
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT content_type, video_id, position_ms, duration_ms, watched FROM progress \
+         ORDER BY content_type, video_id",
+    )?;
+    let progress = stmt
+        .query_map([], |row| {
+            Ok(Progress {
+                video: VideoRef::new(
+                    ContentType::new(row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                ),
+                position_ms: to_u64(row.get(2)?),
+                duration_ms: row.get::<_, Option<i64>>(3)?.map(to_u64),
+                watched: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut stmt = conn.prepare(
+        "SELECT content_type, video_id, stream_id, provider, binge_group FROM memory ORDER BY seq",
+    )?;
+    let memory = stmt
+        .query_map([], |row| {
+            Ok(StreamMemory {
+                video: VideoRef::new(
+                    ContentType::new(row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                ),
+                stream: StreamId::new(row.get::<_, String>(2)?),
+                provider: ProviderId::new(row.get::<_, String>(3)?),
+                binge_group: row.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    Ok(StoreSnapshot {
+        providers,
+        progress,
+        memory,
+    })
+}
+
+fn apply(conn: &mut Connection, op: StoreOp) -> Result<(), StoreError> {
+    match op {
+        StoreOp::UpsertProvider(p) => {
+            let json = serde_json::to_string(&p.descriptor).map_err(store_error)?;
+            conn.execute(
+                "INSERT INTO providers (id, descriptor, transport_url, enabled, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET descriptor = excluded.descriptor,
+                     transport_url = excluded.transport_url, enabled = excluded.enabled,
+                     position = excluded.position",
+                params![
+                    p.descriptor.id.as_str(),
+                    json,
+                    p.transport_url,
+                    p.enabled,
+                    p.position
+                ],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::RemoveProvider(id) => {
+            conn.execute("DELETE FROM providers WHERE id = ?1", params![id.as_str()])
+                .map_err(store_error)?;
+        }
+        StoreOp::SetProviderEnabled(id, enabled) => {
+            conn.execute(
+                "UPDATE providers SET enabled = ?2 WHERE id = ?1",
+                params![id.as_str(), enabled],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::SetProviderOrder(order) => {
+            let tx = conn.transaction().map_err(store_error)?;
+            for (position, id) in order.iter().enumerate() {
+                tx.execute(
+                    "UPDATE providers SET position = ?2 WHERE id = ?1",
+                    params![id.as_str(), i64::try_from(position).unwrap_or(i64::MAX)],
+                )
+                .map_err(store_error)?;
+            }
+            tx.commit().map_err(store_error)?;
+        }
+        StoreOp::UpsertProgress(p) => {
+            conn.execute(
+                "INSERT INTO progress (content_type, video_id, position_ms, duration_ms, watched)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(content_type, video_id) DO UPDATE SET
+                     position_ms = excluded.position_ms, duration_ms = excluded.duration_ms,
+                     watched = excluded.watched",
+                params![
+                    p.video.content_type.as_str(),
+                    p.video.id,
+                    to_i64(p.position_ms),
+                    p.duration_ms.map(to_i64),
+                    p.watched
+                ],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::SetWatched { video, watched } => {
+            conn.execute(
+                "INSERT INTO progress (content_type, video_id, position_ms, duration_ms, watched)
+                 VALUES (?1, ?2, 0, NULL, ?3)
+                 ON CONFLICT(content_type, video_id) DO UPDATE SET watched = excluded.watched",
+                params![video.content_type.as_str(), video.id, watched],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::RememberStream(m) => {
+            let tx = conn.transaction().map_err(store_error)?;
+            tx.execute(
+                "INSERT INTO memory (content_type, video_id, stream_id, provider, binge_group)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    m.video.content_type.as_str(),
+                    m.video.id,
+                    m.stream.as_str(),
+                    m.provider.as_str(),
+                    m.binge_group
+                ],
+            )
+            .map_err(store_error)?;
+            tx.execute(
+                "DELETE FROM memory WHERE seq NOT IN
+                     (SELECT seq FROM memory ORDER BY seq DESC LIMIT ?1)",
+                params![i64::try_from(MEMORY_LIMIT).unwrap_or(i64::MAX)],
+            )
+            .map_err(store_error)?;
+            tx.commit().map_err(store_error)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl Store for SqliteStore {
+    async fn load_snapshot(&self) -> Result<StoreSnapshot, StoreError> {
+        let conn = self.lock()?;
+        load(&conn).map_err(store_error)
+    }
+
+    async fn apply(&self, op: StoreOp) -> Result<(), StoreError> {
+        let mut conn = self.lock()?;
+        apply(&mut conn, op)
+    }
+}
+
+/// Used by tests to check that `user_version` matches the number of steps.
+#[cfg(test)]
+pub(crate) fn schema_version(store: &SqliteStore) -> Option<i64> {
+    use rusqlite::OptionalExtension;
+    let conn = store.lock().ok()?;
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .optional()
+        .ok()
+        .flatten()
+}
+
+#[cfg(test)]
+pub(crate) const STEPS: usize = MIGRATIONS.len();

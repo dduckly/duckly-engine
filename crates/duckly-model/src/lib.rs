@@ -7,6 +7,7 @@ mod details;
 mod failure;
 mod ids;
 mod parsed;
+mod redact;
 mod routing;
 mod streams;
 mod subtitles;
@@ -22,6 +23,7 @@ pub use details::{MediaDetails, VideoEntry};
 pub use failure::{FailureKind, NetErrorKind, Phase, PolicyViolation, Unsupported};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
 pub use parsed::{Parsed, Warning};
+pub use redact::Redacted;
 pub use routing::{Eligibility, NotEligibleReason, eligible};
 pub use streams::{
     Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamSource,

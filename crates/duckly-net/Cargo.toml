@@ -1,0 +1,20 @@
+[package]
+name = "duckly-net"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.2"
+duckly-model = { path = "../duckly-model" }
+duckly-ports = { path = "../duckly-ports" }
+reqwest = "0.13"
+tokio = { version = "1", features = ["net"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

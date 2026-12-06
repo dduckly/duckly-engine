@@ -15,4 +15,7 @@ pub use provider::{Provider, ProviderRequest, ProviderResponse, RequestCtx};
 pub use store::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
 };
-pub use transport::{HttpRequest, HttpResponse, HttpTransport, Limits, Timings, Trust};
+pub use transport::{
+    HttpRequest, HttpResponse, HttpTransport, Limits, Purpose, Timings, Trust, UrlVetter,
+    VetContext,
+};
