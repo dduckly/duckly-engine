@@ -6,6 +6,7 @@ mod descriptors;
 mod details;
 mod ids;
 mod parsed;
+mod routing;
 mod streams;
 mod subtitles;
 mod time;
@@ -19,6 +20,7 @@ pub use descriptors::{
 pub use details::{MediaDetails, VideoEntry};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
 pub use parsed::{Parsed, Warning};
+pub use routing::{Eligibility, NotEligibleReason, eligible};
 pub use streams::{
     Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamSource,
 };
