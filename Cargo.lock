@@ -68,7 +68,9 @@ dependencies = [
 name = "duckly-stremio"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "duckly-model",
+ "duckly-ports",
  "serde",
  "serde_json",
  "thiserror",

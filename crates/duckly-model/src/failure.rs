@@ -93,11 +93,16 @@ pub enum FailureKind {
     Unsupported(Unsupported),
     /// The request was cancelled.
     Cancelled,
+    /// We could not build a valid request. Our fault, not the provider's.
+    InvalidRequest {
+        /// Which part of the request, e.g. `extras.genre`.
+        path: String,
+    },
 }
 
 impl FailureKind {
     /// Whether this failure is the provider's fault, so the circuit breaker counts it.
-    /// Blocked, unsupported, cancelled and 4xx are not.
+    /// Blocked, unsupported, cancelled, invalid requests and 4xx are not.
     pub fn counts_against_health(&self) -> bool {
         match self {
             Self::Network(_)
@@ -105,7 +110,10 @@ impl FailureKind {
             | Self::InvalidPayload { .. }
             | Self::TooLarge { .. } => true,
             Self::HttpStatus(code) => *code >= 500,
-            Self::Blocked(_) | Self::Unsupported(_) | Self::Cancelled => false,
+            Self::Blocked(_)
+            | Self::Unsupported(_)
+            | Self::Cancelled
+            | Self::InvalidRequest { .. } => false,
         }
     }
 

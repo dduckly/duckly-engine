@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use duckly_model::{CatalogDescriptor, ContentType, Extras, MediaRef, VideoRef};
+use duckly_model::{CatalogDescriptor, ContentType, Extras, MediaRef, SubtitleHints, VideoRef};
 use url::Url;
 
 /// A request could not be built.
@@ -144,4 +144,31 @@ pub fn meta_url(base: &Url, media: &MediaRef) -> Result<Url, BuildError> {
 /// URL of a stream request. For episodes pass the video id (`tt0108778:1:1`).
 pub fn stream_url(base: &Url, video: &VideoRef) -> Result<Url, BuildError> {
     resource_url(base, "stream", &video.content_type, &video.id, None)
+}
+
+/// URL of a subtitles request. Hints become extras (`filename`, `videoHash`, `videoSize`).
+pub fn subtitles_url(
+    base: &Url,
+    video: &VideoRef,
+    hints: &SubtitleHints,
+) -> Result<Url, BuildError> {
+    let mut extras = Extras::default();
+    if let Some(hash) = &hints.video_hash {
+        extras.other.insert("videoHash".to_string(), hash.clone());
+    }
+    if let Some(size) = hints.video_size {
+        extras
+            .other
+            .insert("videoSize".to_string(), size.to_string());
+    }
+    if let Some(name) = &hints.filename {
+        extras.other.insert("filename".to_string(), name.clone());
+    }
+    resource_url(
+        base,
+        "subtitles",
+        &video.content_type,
+        &video.id,
+        encode_extras(&extras),
+    )
 }

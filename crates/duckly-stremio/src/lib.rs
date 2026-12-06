@@ -6,6 +6,7 @@ mod lang;
 mod manifest;
 mod meta;
 mod normalize;
+mod provider;
 mod responses;
 mod streams;
 mod subtitles;
@@ -19,7 +20,10 @@ pub use manifest::{
 };
 pub use meta::parse_meta;
 pub use normalize::to_descriptor;
+pub use provider::StremioProvider;
 pub use responses::{ResponseError, parse_catalog};
 pub use streams::parse_streams;
 pub use subtitles::parse_subtitles;
-pub use urls::{BuildError, base_url, catalog_url, encode_extras, meta_url, stream_url};
+pub use urls::{
+    BuildError, base_url, catalog_url, encode_extras, meta_url, stream_url, subtitles_url,
+};
