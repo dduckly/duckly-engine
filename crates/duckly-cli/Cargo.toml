@@ -6,15 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-async-trait = "0.1.92"
-bytes = "1.12.2"
-duckly-core = { path = "../duckly-core" }
-duckly-model = { path = "../duckly-model" }
-duckly-ports = { version = "0.1.0", path = "../duckly-ports" }
-duckly-protocol = { path = "../duckly-protocol" }
-duckly-stremio = { version = "0.1.0", path = "../duckly-stremio" }
-futures = "0.3.34"
-url = "2.5.9"
+duckly = { path = "../duckly" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

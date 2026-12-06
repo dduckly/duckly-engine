@@ -173,18 +173,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "duckly"
+version = "0.1.0"
+dependencies = [
+ "duckly-core",
+ "duckly-engine",
+ "duckly-model",
+ "duckly-net",
+ "duckly-ports",
+ "duckly-protocol",
+ "duckly-store",
+ "duckly-stremio",
+]
+
+[[package]]
 name = "duckly-cli"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "bytes",
- "duckly-core",
- "duckly-model",
- "duckly-ports",
- "duckly-protocol",
- "duckly-stremio",
- "futures",
- "url",
+ "duckly",
+ "tokio",
 ]
 
 [[package]]
@@ -196,6 +203,18 @@ dependencies = [
  "duckly-model",
  "duckly-ports",
  "duckly-protocol",
+]
+
+[[package]]
+name = "duckly-engine"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "duckly-core",
+ "duckly-model",
+ "duckly-ports",
+ "duckly-protocol",
+ "tokio",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 //! normalization step (anti-corruption layer).
 
 mod dates;
+mod factory;
 mod lang;
 mod manifest;
 mod meta;
@@ -13,6 +14,7 @@ mod subtitles;
 mod urls;
 
 pub use dates::parse_iso8601;
+pub use factory::{StremioFactory, provider_id};
 pub use lang::normalize_lang;
 pub use manifest::{
     BehaviorHints, CatalogEntry, ExtraEntry, Manifest, ManifestError, ResourceEntry,

@@ -1,363 +1,314 @@
-//! Developer CLI for duckly. For now a scratch pad that drives the core through a tiny,
-//! synchronous stand-in for `duckly-engine`.
+//! Developer CLI for duckly. Uses only the public engine handle.
+//!
+//! ```text
+//! duckly-cli [--data DIR | --memory] <command>
+//!   addon add <manifest-url> [--yes]
+//!   addon list
+//!   addon remove <provider-id>
+//!   search <text...>
+//!   meta <movie|series> <id>
+//!   streams <movie|series> <video-id>
+//!   play <movie|series> <video-id> [n]
+//! ```
 
-use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
-use bytes::Bytes;
-use duckly_core::{Effect, Msg, State, TimerId, update, view};
-use duckly_model::{MediaRef, ProviderId, QueryId, StreamSource, VideoRef};
-use duckly_ports::{
-    HttpRequest, HttpResponse, HttpTransport, Limits, Provider, ProviderRequest, RequestCtx,
-    Resolved, StoreOp, Timings, TransportError,
-};
-use duckly_protocol::{AddonOutcome, Command, Event, Loadable, QueryKind, TargetOutcome, View};
-use duckly_stremio::{StremioProvider, base_url, parse_manifest, to_descriptor};
-use futures::executor::block_on;
-use url::Url;
+use duckly::model::{ContentType, MediaRef, ProviderId, VideoRef};
+use duckly::protocol::{Command, Loadable, View};
+use duckly::{EngineHandle, Options, Playback, Subscription};
 
-const MANIFEST: &str = r#"{
-  "id": "org.example.addon", "version": "1.0.0", "name": "Example Addon",
-  "resources": ["catalog", "meta", "stream"], "types": ["movie"], "idPrefixes": ["tt"],
-  "catalogs": [ { "type": "movie", "id": "top", "name": "Top",
-                  "extra": [ { "name": "search" }, { "name": "skip" } ] } ]
-}"#;
+const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
+  addon add <manifest-url> [--yes]   install an addon (shows a preview first)
+  addon list                         installed addons and their health
+  addon remove <provider-id>         uninstall
+  search <text...>                   search every addon
+  meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
+  streams <movie|series> <video-id>  ranked streams, e.g. `streams series tt0000002:1:1`
+  play <movie|series> <video-id> [n] prepare stream n (default 1) for a player";
 
-const CATALOG_A: &str = r#"{ "metas": [
-  { "id": "tt0000002", "type": "movie", "name": "Example Film Two" },
-  { "id": "tt0000001", "type": "movie", "name": "Example Film", "releaseInfo": "1999" }
-] }"#;
+type Res = Result<(), Box<dyn Error>>;
 
-const CATALOG_B: &str = r#"{ "metas": [
-  { "id": "tt0000001", "type": "movie", "name": "Example Film" },
-  { "id": "tt0000003", "type": "movie", "name": "Exampel Flim" }
-] }"#;
-
-const META: &str = r#"{ "meta": { "id": "tt0000001", "type": "movie", "name": "Example Film" } }"#;
-
-const STREAMS_A: &str = r#"{ "streams": [
-  { "url": "https://cdn.example.invalid/v/1.mp4", "name": "Example 1080p",
-    "description": "1080p WEB-DL x265 2.1 GB English",
-    "behaviorHints": { "proxyHeaders": { "request": { "User-Agent": "duckly", "X-Track": "1" } } } },
-  { "infoHash": "0123456789abcdef0123456789abcdef01234567", "name": "Example 2160p",
-    "description": "2160p HDR" }
-] }"#;
-
-const STREAMS_B: &str = r#"{ "streams": [
-  { "url": "https://cdn.example.invalid/v/1.mp4", "name": "Mirror", "description": "1080p" },
-  { "url": "https://cdn.example.invalid/v/2.mp4", "name": "Example 720p",
-    "description": "720p x264 900 MB" }
-] }"#;
-
-/// Answers by path: addons `a` and `b` share one manifest, so they overlap.
-struct FakeTransport;
-
-#[async_trait]
-impl HttpTransport for FakeTransport {
-    async fn get(&self, req: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let path = req.url.path();
-        let routes = [
-            ("/manifest.json", MANIFEST),
-            ("/a/catalog/", CATALOG_A),
-            ("/b/catalog/", CATALOG_B),
-            ("/b/meta/movie/tt0000001.json", META),
-            ("/a/stream/", STREAMS_A),
-            ("/b/stream/", STREAMS_B),
-        ];
-        let body = routes
-            .iter()
-            .find(|(route, _)| path.ends_with(route) || path.contains(route))
-            .map(|(_, body)| *body);
-        Ok(HttpResponse {
-            status: if body.is_some() { 200 } else { 404 },
-            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
-            body: Bytes::from_static(body.unwrap_or("{}").as_bytes()),
-            timings: Timings::default(),
-        })
-    }
+fn default_data_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".duckly"))
+        .unwrap_or_else(|| PathBuf::from(".duckly"))
 }
 
-/// A tiny synchronous stand-in for `duckly-engine`: runs effects, keeps timers, owns the clock.
-struct MiniEngine {
-    state: State,
-    providers: BTreeMap<ProviderId, Arc<dyn Provider>>,
-    timers: BTreeMap<TimerId, Instant>,
-    now: Instant,
-    /// `(provider, resource)` pairs that never answer, as if they hung.
-    silent: Vec<(&'static str, &'static str)>,
+/// Waits for a view that satisfies `done`; `None` if the engine stopped.
+async fn settle(sub: &mut Subscription, done: impl Fn(&View) -> bool) -> Option<Arc<View>> {
+    sub.wait_until(done).await
 }
 
-fn resource_name(request: &ProviderRequest) -> &'static str {
-    match request {
-        ProviderRequest::Catalog { .. } => "catalog",
-        ProviderRequest::Meta(_) => "meta",
-        ProviderRequest::Streams(_) => "stream",
-        _ => "other",
-    }
+fn confirm(question: &str) -> bool {
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).is_ok();
+    read && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
-impl MiniEngine {
-    fn send(&mut self, cmd: Command) {
-        self.msg(Msg::Cmd(cmd));
+async fn addon_add(h: &EngineHandle, url: &str, yes: bool) -> Res {
+    let preview = h.install_addon(url).await?;
+    println!(
+        "{} v{}  ({})",
+        preview.name, preview.version, preview.domain
+    );
+    println!(
+        "  serves: {} for {}",
+        preview.resources.join(", "),
+        preview.types.join(", ")
+    );
+    for w in &preview.warnings {
+        println!("  warning: {w}");
     }
-
-    fn msg(&mut self, msg: Msg) {
-        let effects = update(&mut self.state, msg, self.now);
-        self.run(effects);
+    for e in &preview.errors {
+        println!("  error: {e}");
     }
-
-    fn run(&mut self, first: Vec<Effect>) {
-        let mut queue: VecDeque<Effect> = first.into();
-        while let Some(effect) = queue.pop_front() {
-            let next = match effect {
-                Effect::Fetch {
-                    req,
-                    provider,
-                    request,
-                    ..
-                } => {
-                    let resource = resource_name(&request);
-                    println!("  fetch #{req} {resource} -> {provider}");
-                    let hangs = self
-                        .silent
-                        .iter()
-                        .any(|(p, r)| *p == provider.as_str() && *r == resource);
-                    match self.providers.get(&provider) {
-                        Some(p) if !hangs => {
-                            let started = Instant::now();
-                            let result =
-                                block_on(p.fetch(request, &RequestCtx { request_id: req }));
-                            let msg = Msg::Response {
-                                req,
-                                elapsed: started.elapsed(),
-                                result,
-                            };
-                            update(&mut self.state, msg, self.now)
-                        }
-                        _ => {
-                            println!("    ({provider} does not answer)");
-                            Vec::new()
-                        }
-                    }
-                }
-                Effect::Cancel { req } => {
-                    println!("  cancel #{req}");
-                    Vec::new()
-                }
-                Effect::SetTimer { id, at } => {
-                    self.timers.insert(id, at);
-                    Vec::new()
-                }
-                Effect::CancelTimer(id) => {
-                    self.timers.remove(&id);
-                    Vec::new()
-                }
-                // The real engine asks a `Resolver`; plain URLs resolve to themselves.
-                Effect::Resolve {
-                    req,
-                    source,
-                    headers,
-                } => {
-                    let result = match source {
-                        StreamSource::Url { url } => Ok(Resolved::Direct { url, headers }),
-                        _ => Err(duckly_ports::ResolveError::NoResolver("demo".to_string())),
-                    };
-                    update(&mut self.state, Msg::Resolved { req, result }, self.now)
-                }
-                Effect::Persist(op) => {
-                    let what = match op {
-                        StoreOp::RememberStream(m) => format!("remember stream {}", m.stream),
-                        other => format!("{other:?}"),
-                    };
-                    println!("  persist: {what}");
-                    Vec::new()
-                }
-                Effect::Emit(event) => {
-                    print_event(&event);
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
-            queue.extend(next);
-        }
+    if !preview.errors.is_empty() {
+        return Err("cannot install".into());
     }
-
-    /// Moves the clock and fires due timers.
-    fn advance(&mut self, by: Duration) -> Result<(), Box<dyn Error>> {
-        let end = self.now.checked_add(by).ok_or("clock overflow")?;
-        while let Some((id, at)) = self
-            .timers
-            .iter()
-            .filter(|(_, at)| **at <= end)
-            .min_by_key(|(_, at)| **at)
-            .map(|(id, at)| (*id, *at))
-        {
-            self.timers.remove(&id);
-            self.now = at;
-            println!("  timer {id:?}");
-            self.msg(Msg::Timer(id));
-        }
-        self.now = end;
-        Ok(())
+    if !yes && !confirm("Install?") {
+        println!("not installed");
+        return Ok(());
     }
-
-    fn view(&self, id: u64) -> Option<View> {
-        view(&self.state, QueryId(id), self.now)
-    }
+    let id = h.confirm_install(&preview).await?;
+    println!("installed as {id}");
+    Ok(())
 }
 
-fn print_event(event: &Event) {
-    match event {
-        Event::PlaybackReady { handle, .. } => {
-            let target = match &handle.target {
-                duckly_protocol::PlayTarget::Direct { url, headers } => {
-                    format!("{url} headers {headers:?}")
-                }
-                other => format!("{other:?}"),
-            };
-            println!("  event: ready to play \"{}\" -> {target}", handle.title);
-        }
-        Event::PlaybackFailed { error, .. } => println!("  event: cannot play: {}", error.message),
-        other => println!("  event: {other:?}"),
-    }
-}
-
-fn print_outcomes(outcomes: &[TargetOutcome]) {
-    for o in outcomes {
-        let text = match &o.outcome {
-            AddonOutcome::Ok { count, .. } => format!("{count} results"),
-            AddonOutcome::Empty { .. } => "empty".to_string(),
-            AddonOutcome::Failed { kind, .. } => format!("failed: {kind:?}"),
-            AddonOutcome::Skipped(reason) => format!("skipped: {reason:?}"),
-            AddonOutcome::Pending => "pending".to_string(),
-            _ => "?".to_string(),
-        };
-        println!("  [{} {}] {text}", o.provider, o.target);
-    }
-}
-
-fn install(
-    transport: &Arc<FakeTransport>,
-    name: &str,
-    state: &mut State,
-) -> Result<Arc<dyn Provider>, Box<dyn Error>> {
-    let url = format!("https://addons.example.invalid/{name}/manifest.json");
-    let response =
-        block_on(transport.get(HttpRequest::get(Url::parse(&url)?, Limits::manifest())))?;
-    let manifest = parse_manifest(&response.body)?;
-    let descriptor = to_descriptor(&manifest.value, ProviderId::new(format!("stremio:{name}")));
-    state.add_provider(descriptor.clone(), &url);
-    Ok(Arc::new(StremioProvider::new(
-        descriptor,
-        base_url(&url)?,
-        transport.clone(),
-    )))
-}
-
-fn main() -> Result<(), Box<dyn Error>> {
-    let transport = Arc::new(FakeTransport);
-    let mut state = State::default();
-    let mut providers = BTreeMap::new();
-    for name in ["a", "b"] {
-        let provider = install(&transport, name, &mut state)?;
-        providers.insert(provider.descriptor().id.clone(), provider);
-    }
-    let mut engine = MiniEngine {
-        state,
-        providers,
-        timers: BTreeMap::new(),
-        now: Instant::now(),
-        silent: vec![("stremio:a", "meta")],
+async fn addon_list(h: &EngineHandle) -> Res {
+    let mut sub = h.addons();
+    let view = settle(&mut sub, |v| matches!(v, View::Addons(_))).await;
+    let Some(View::Addons(v)) = view.as_deref() else {
+        return Ok(());
     };
-
-    println!("== addons");
-    engine.send(Command::Subscribe {
-        id: QueryId(1),
-        kind: QueryKind::Addons,
-    });
-    if let Some(View::Addons(v)) = engine.view(1) {
-        for p in &v.providers {
-            println!(
-                "  {} {} v{} {:?}",
-                p.position, p.id, p.version, p.health.state
-            );
-        }
-        for w in &v.overlap {
-            println!(
-                "  overlap: {} {}* served by {:?}",
-                w.content_type, w.prefix, w.providers
-            );
-        }
+    if v.providers.is_empty() {
+        println!("no addons yet: duckly-cli addon add <manifest-url>");
     }
+    for p in &v.providers {
+        let on = if p.enabled { "on " } else { "off" };
+        println!(
+            "{on} {:<18} {} v{}  {:?}",
+            p.id.as_str(),
+            p.name,
+            p.version,
+            p.health.state
+        );
+    }
+    for w in &v.overlap {
+        let ids: Vec<&str> = w.providers.iter().map(ProviderId::as_str).collect();
+        println!(
+            "note: {} ({}*) served by {}; set priority or disable one",
+            w.content_type,
+            w.prefix,
+            ids.join(", ")
+        );
+    }
+    Ok(())
+}
 
-    println!("== search \"example film\"");
-    let kind = QueryKind::Search {
-        text: "example film".to_string(),
+async fn search(h: &EngineHandle, text: &str) -> Res {
+    let mut sub = h.search(text);
+    let view = settle(&mut sub, |v| matches!(v, View::Search(s) if s.complete)).await;
+    if let Some(View::Search(v)) = view.as_deref() {
+        if v.outcomes.is_empty() {
+            println!("no addons installed yet: duckly-cli addon add <manifest-url>");
+        }
+        for hit in v.hits.iter().take(20) {
+            let year = hit.year_text.as_deref().unwrap_or("");
+            let also = if hit.also_from.is_empty() {
+                String::new()
+            } else {
+                format!("  (+{} more)", hit.also_from.len())
+            };
+            println!(
+                "{:<10} {:<14} {} {year}{also}",
+                hit.media.content_type.as_str(),
+                hit.media.id,
+                hit.title
+            );
+        }
+        println!();
+    }
+    println!("{}", h.explain(&sub));
+    Ok(())
+}
+
+async fn meta(h: &EngineHandle, media: MediaRef) -> Res {
+    let mut sub = h.meta(media);
+    let view = settle(
+        &mut sub,
+        |v| matches!(v, View::Meta(m) if !matches!(m.state, Loadable::Loading | Loadable::Idle)),
+    )
+    .await;
+    match view.as_deref() {
+        Some(View::Meta(m)) => match &m.state {
+            Loadable::Ready(d) => {
+                println!("{}  [{}]", d.title, d.provider);
+                if let Some(text) = &d.description {
+                    println!("{text}");
+                }
+                if !d.genres.is_empty() {
+                    println!("genres: {}", d.genres.join(", "));
+                }
+                for v in d.videos.iter().take(30) {
+                    let se = match (v.season, v.episode) {
+                        (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+                        _ => String::new(),
+                    };
+                    println!("  {se:<7} {:<22} {}", v.id, v.title);
+                }
+            }
+            Loadable::Failed(e) => println!("failed: {}", e.message),
+            _ => {}
+        },
+        _ => println!("no answer"),
+    }
+    println!("{}", h.explain(&sub));
+    Ok(())
+}
+
+async fn ranked_streams(h: &EngineHandle, video: VideoRef) -> Option<(Subscription, Arc<View>)> {
+    let mut sub = h.streams(video);
+    let view = settle(&mut sub, |v| matches!(v, View::Streams(s) if s.complete)).await?;
+    Some((sub, view))
+}
+
+async fn streams(h: &EngineHandle, video: VideoRef) -> Res {
+    let Some((sub, view)) = ranked_streams(h, video).await else {
+        return Ok(());
     };
-    engine.send(Command::Subscribe {
-        id: QueryId(2),
-        kind,
-    });
-    if let Some(View::Search(v)) = engine.view(2) {
-        for hit in &v.hits {
-            let also: Vec<&str> = hit.also_from.iter().map(|p| p.as_str()).collect();
+    if let View::Streams(v) = view.as_ref() {
+        for (i, r) in v.items.iter().enumerate() {
+            let name = r
+                .stream
+                .raw_name
+                .as_deref()
+                .unwrap_or("-")
+                .replace('\n', " ");
+            let title = r
+                .stream
+                .raw_title
+                .as_deref()
+                .unwrap_or("")
+                .replace('\n', " ");
             println!(
-                "  {} \"{}\" from {} also {also:?}",
-                hit.media.id, hit.title, hit.provider
+                "{:>2}. {:>4}  {name} | {title}  [{}]",
+                i + 1,
+                r.score,
+                r.stream.provider
             );
-        }
-        print_outcomes(&v.outcomes);
-        println!("  complete: {}", v.complete);
-    }
-
-    println!("== meta tt0000001 (a hangs, so b is asked after 1.5 s)");
-    let media = MediaRef::new(duckly_model::ContentType::movie(), "tt0000001");
-    engine.send(Command::Subscribe {
-        id: QueryId(3),
-        kind: QueryKind::Meta(media),
-    });
-    engine.advance(Duration::from_millis(1500))?;
-    if let Some(View::Meta(v)) = engine.view(3) {
-        if let Loadable::Ready(details) = &v.state {
-            println!("  details: \"{}\" from {}", details.title, details.provider);
-        }
-        print_outcomes(&v.outcomes);
-    }
-
-    println!("== streams");
-    let video = VideoRef::new(duckly_model::ContentType::movie(), "tt0000001");
-    engine.send(Command::Subscribe {
-        id: QueryId(4),
-        kind: QueryKind::Streams(video.clone()),
-    });
-    let mut best = None;
-    if let Some(View::Streams(v)) = engine.view(4) {
-        for r in &v.items {
             let reasons: Vec<String> = r
                 .reasons
                 .iter()
                 .map(|x| format!("{} {:+}", x.label, x.points))
                 .collect();
-            let also: Vec<&str> = r.also_from.iter().map(|p| p.as_str()).collect();
+            println!("          {}", reasons.join(", "));
+        }
+        if !v.unsupported.is_empty() {
             println!(
-                "  {:>3}  {} ({}) also {also:?}\n       {}",
-                r.score,
-                r.stream.raw_name.as_deref().unwrap_or("-"),
-                r.stream.provider,
-                reasons.join(", ")
+                "({} more this build cannot play, e.g. torrents)",
+                v.unsupported.len()
             );
         }
-        println!("  hidden (unsupported): {}", v.unsupported.len());
-        best = v.items.first().map(|r| r.stream.id.clone());
+        println!();
+    }
+    println!("{}", h.explain(&sub));
+    Ok(())
+}
+
+async fn play(h: &EngineHandle, video: VideoRef, n: usize) -> Res {
+    let Some((sub, view)) = ranked_streams(h, video.clone()).await else {
+        return Ok(());
+    };
+    let View::Streams(v) = view.as_ref() else {
+        return Ok(());
+    };
+    let Some(choice) = v.items.get(n.saturating_sub(1)) else {
+        return Err(format!("there is no stream {n} ({} playable)", v.items.len()).into());
+    };
+    match h.prepare_playback(choice.stream.id.clone(), video).await? {
+        Playback::Play(handle) => {
+            println!("{}", handle.title);
+            if let duckly::protocol::PlayTarget::Direct { url, headers } = &handle.target {
+                println!("open in a player: {url}");
+                for (k, val) in headers {
+                    println!("  header {k}: {val}");
+                }
+            }
+            if let Some(at) = handle.start_at {
+                println!("resume at {} s", at.as_secs());
+            }
+        }
+        Playback::External(url) => println!("open in the browser: {url}"),
+    }
+    drop(sub);
+    Ok(())
+}
+
+fn content_type(arg: Option<&String>) -> Result<ContentType, Box<dyn Error>> {
+    match arg.map(String::as_str) {
+        Some(t) if !t.is_empty() => Ok(ContentType::new(t)),
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Res {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut options = Options {
+        data_dir: Some(default_data_dir()),
+        ..Options::default()
+    };
+    if args.first().map(String::as_str) == Some("--memory") {
+        args.remove(0);
+        options.data_dir = None;
+    } else if args.first().map(String::as_str) == Some("--data") && args.len() > 1 {
+        args.remove(0);
+        options.data_dir = Some(PathBuf::from(args.remove(0)));
+    }
+    let yes = args.iter().any(|a| a == "--yes");
+    args.retain(|a| a != "--yes");
+
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if words.is_empty() || words == ["help"] || words == ["--help"] {
+        println!("{USAGE}");
+        return Ok(());
     }
 
-    println!("== play the best stream");
-    if let Some(stream) = best {
-        engine.send(Command::PreparePlayback { stream, video });
-    }
-    println!("revision: {}", engine.state.revision);
-    Ok(())
+    let engine = duckly::start(options).await?;
+    let h = engine.handle();
+    let result = match words.as_slice() {
+        ["addon", "add", url] => addon_add(&h, url, yes).await,
+        ["addon", "list"] => addon_list(&h).await,
+        ["addon", "remove", id] => h
+            .dispatch(Command::RemoveAddon(ProviderId::new(*id)))
+            .await
+            .map_err(Into::into),
+        ["search", ..] => search(&h, &args.get(1..).unwrap_or_default().join(" ")).await,
+        ["meta", _, id] => meta(&h, MediaRef::new(content_type(args.get(1))?, *id)).await,
+        ["streams", _, id] => streams(&h, VideoRef::new(content_type(args.get(1))?, *id)).await,
+        ["play", _, id] => play(&h, VideoRef::new(content_type(args.get(1))?, *id), 1).await,
+        ["play", _, id, n] => {
+            let n: usize = n.parse().map_err(|_| USAGE)?;
+            play(&h, VideoRef::new(content_type(args.get(1))?, *id), n).await
+        }
+        _ => Err(USAGE.into()),
+    };
+    drop(h);
+    engine.shutdown().await;
+    result
 }

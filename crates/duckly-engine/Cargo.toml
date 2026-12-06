@@ -1,0 +1,20 @@
+[package]
+name = "duckly-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+duckly-core = { path = "../duckly-core" }
+duckly-model = { path = "../duckly-model" }
+duckly-ports = { path = "../duckly-ports" }
+duckly-protocol = { path = "../duckly-protocol" }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true

@@ -52,7 +52,7 @@ struct RawProxyHeaders {
 }
 
 /// FNV-1a, 64 bit. Unlike `DefaultHasher` its result never changes between Rust versions.
-fn fnv1a(parts: &[&str]) -> u64 {
+pub(crate) fn fnv1a(parts: &[&str]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for byte in part.bytes().chain(std::iter::once(0xff)) {

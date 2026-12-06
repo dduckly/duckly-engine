@@ -1,0 +1,16 @@
+//! The runtime around the pure core: a tokio actor that feeds `duckly_core::update`,
+//! runs its effects through the ports, and publishes views to subscribers.
+
+mod actor;
+mod builder;
+mod decorators;
+mod handle;
+mod trace;
+
+#[cfg(test)]
+mod tests;
+
+pub use builder::{BuildError, Engine, EngineBuilder};
+pub use decorators::{CacheConfig, Cached, Retry, Traced, resource_name};
+pub use handle::{EngineClosed, EngineHandle, Playback, Subscription};
+pub use trace::{RingTrace, explain};

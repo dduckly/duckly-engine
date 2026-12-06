@@ -1,12 +1,14 @@
 //! Ports: the traits and boundary types through which the core talks to the outside world.
 
 mod errors;
+mod factory;
 mod playback;
 mod provider;
 mod store;
 mod transport;
 
 pub use errors::{ProviderError, TransportError};
+pub use factory::{ProviderFactory, TraceEvent, TraceSink};
 pub use playback::{
     ByteSource, GatewayError, GatewayMeta, GatewayPort, NoGateway, ResolveCtx, ResolveError,
     Resolved, Resolver,

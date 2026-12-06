@@ -1,0 +1,19 @@
+[package]
+name = "duckly"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+duckly-core = { path = "../duckly-core" }
+duckly-engine = { path = "../duckly-engine" }
+duckly-model = { path = "../duckly-model" }
+duckly-net = { path = "../duckly-net" }
+duckly-ports = { path = "../duckly-ports" }
+duckly-protocol = { path = "../duckly-protocol" }
+duckly-store = { path = "../duckly-store" }
+duckly-stremio = { path = "../duckly-stremio" }
+
+[lints]
+workspace = true
