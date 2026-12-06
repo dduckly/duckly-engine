@@ -49,6 +49,8 @@ dependencies = [
 name = "duckly-core"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "bytes",
  "duckly-model",
  "duckly-ports",
  "duckly-protocol",

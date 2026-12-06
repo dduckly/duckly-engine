@@ -28,3 +28,6 @@ pub use streams::{
 };
 pub use subtitles::{LangTag, SubOrigin, SubtitleCandidate, SubtitleHints};
 pub use time::Timestamp;
+
+/// Re-exported so crates above the model use the same `Url` type without their own dependency.
+pub use url::Url;

@@ -152,6 +152,8 @@ pub struct ProviderFlags {
     pub configurable: bool,
     /// The addon cannot work until it is configured.
     pub configuration_required: bool,
+    /// The user allows sending the video file hash to this provider (privacy).
+    pub send_video_hash: bool,
 }
 
 /// Full description of a provider: identity, capabilities and catalogs.

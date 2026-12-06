@@ -2,18 +2,23 @@
 
 use std::time::{Duration, Instant};
 
-use duckly_model::{Parsed, ProviderId, QueryId, RequestId};
-use duckly_ports::{ProviderError, ProviderRequest, ProviderResponse};
-use duckly_protocol::Command;
+use duckly_model::{Parsed, ProviderDescriptor, ProviderId, QueryId, RequestId, StreamSource, Url};
+use duckly_ports::{
+    ProviderError, ProviderRequest, ProviderResponse, ResolveError, Resolved, StoreOp,
+    StoreSnapshot, StoredProvider,
+};
+use duckly_protocol::{Command, Event};
 
 /// Names a timer, so the runtime can fire or cancel it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TimerId {
     /// A query stops waiting for slow providers.
     Deadline(QueryId),
+    /// A meta query asks the next provider (the number is the attempt).
+    Hedge(QueryId, u32),
 }
 
-/// Something that happened: a client command, a finished request or a timer.
+/// Something that happened.
 #[derive(Debug, Clone)]
 pub enum Msg {
     /// A command from a client.
@@ -29,6 +34,22 @@ pub enum Msg {
     },
     /// A timer set with `Effect::SetTimer` fired.
     Timer(TimerId),
+    /// Answer to `Effect::Probe`: the manifest, already turned into a descriptor.
+    Probed {
+        /// Which probe.
+        req: RequestId,
+        /// The descriptor (with parse warnings) or why it failed.
+        result: Result<Parsed<ProviderDescriptor>, ProviderError>,
+    },
+    /// Answer to `Effect::Resolve`.
+    Resolved {
+        /// Which resolve.
+        req: RequestId,
+        /// What the resolver produced.
+        result: Result<Resolved, ResolveError>,
+    },
+    /// Saved data, loaded once at startup.
+    Loaded(StoreSnapshot),
 }
 
 /// Something the runtime must do. The reducer only describes it.
@@ -42,7 +63,7 @@ pub enum Effect {
         provider: ProviderId,
         /// What to ask.
         request: ProviderRequest,
-        /// Give up after this long.
+        /// Give up after this long (counted from now, not from when it was queued).
         timeout: Duration,
     },
     /// Stop a request that is still running.
@@ -59,4 +80,28 @@ pub enum Effect {
     },
     /// Forget a timer that has not fired yet.
     CancelTimer(TimerId),
+    /// Fetch and parse a manifest; answer with `Msg::Probed`.
+    Probe {
+        /// Id to put on the answer.
+        req: RequestId,
+        /// Manifest URL (a secret).
+        url: Url,
+    },
+    /// Turn a stream source into a playable target; answer with `Msg::Resolved`.
+    Resolve {
+        /// Id to put on the answer.
+        req: RequestId,
+        /// The source.
+        source: StreamSource,
+        /// Headers allowed by the header allowlist.
+        headers: Vec<(String, String)>,
+    },
+    /// Write to the store.
+    Persist(StoreOp),
+    /// Tell clients something.
+    Emit(Event),
+    /// Build a live provider for this stored one.
+    RegisterProvider(StoredProvider),
+    /// Drop the live provider.
+    UnregisterProvider(ProviderId),
 }

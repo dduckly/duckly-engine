@@ -10,5 +10,9 @@ duckly-model = { path = "../duckly-model" }
 duckly-ports = { path = "../duckly-ports" }
 duckly-protocol = { path = "../duckly-protocol" }
 
+[dev-dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.2"
+
 [lints]
 workspace = true

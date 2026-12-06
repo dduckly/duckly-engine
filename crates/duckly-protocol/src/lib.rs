@@ -1,37 +1,19 @@
-//! The public API surface: commands in, events and views out. Everything here is serializable.
+//! The public API surface: commands in, events and views out.
 //!
-//! Minimal for now: only what the reducer skeleton needs. Grows in Layer 3.
+//! Every type here is `Serialize + Deserialize`: no closures and no `Arc<dyn …>`,
+//! so a remote client (server mode, later) can use the same protocol.
 
-use duckly_model::QueryId;
-use serde::{Deserialize, Serialize};
+mod commands;
+mod events;
+mod views;
+
+pub use commands::{Command, PlayerReport, QueryKind};
+pub use events::{ApiError, ErrorCode, Event, InstallPreview, Level, PlayHandle, PlayTarget};
+pub use views::{
+    AddonOutcome, AddonView, AddonsView, HealthState, HealthView, HomeView, Loadable, MetaView,
+    OverlapWarning, RankedStream, ScoreReason, SearchHit, SearchView, ShelfView, SkipReason,
+    StreamsView, SubtitlesView, TargetOutcome, View,
+};
 
 /// Version of this API. Bumped on breaking changes.
 pub const API_VERSION: u32 = 1;
-
-/// What a live query asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum QueryKind {
-    /// Free-text search across all enabled providers.
-    Search {
-        /// What the user typed.
-        text: String,
-    },
-}
-
-/// Something a client asks the engine to do.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum Command {
-    /// Start a live query. Reusing an id replaces the old query.
-    Subscribe {
-        /// Chosen by the caller (the engine hands them out).
-        id: QueryId,
-        /// What to look for.
-        kind: QueryKind,
-    },
-    /// Stop a live query and cancel everything it still waits for.
-    Unsubscribe(QueryId),
-}

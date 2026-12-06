@@ -1,0 +1,858 @@
+//! Scenario tests (spec 15.3). `Harness` drives `update` directly with a manual clock.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use duckly_model::{
+    Capability, CatalogDescriptor, ContentType, ExtraDef, FailureKind, MediaDetails, MediaPreview,
+    MediaRef, Page, Parsed, Phase, ProviderDescriptor, ProviderFlags, ProviderId, ProviderKind,
+    QueryId, RequestId, ResourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamId,
+    StreamSource, Unsupported, Url, VideoRef,
+};
+use duckly_ports::{
+    ByteSource, ProviderError, ProviderRequest, ProviderResponse, Resolved, StoreOp,
+};
+use duckly_protocol::{
+    AddonOutcome, Command, Event, Loadable, PlayTarget, PlayerReport, QueryKind, SkipReason, View,
+};
+
+use crate::{BreakerState, CallResult, Effect, Msg, State, TimerId, update, view};
+
+type Answer = Result<Parsed<ProviderResponse>, ProviderError>;
+
+struct Harness {
+    state: State,
+    now: Instant,
+    timers: BTreeMap<TimerId, Instant>,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            state: State::default(),
+            now: Instant::now(),
+            timers: BTreeMap::new(),
+        }
+    }
+
+    fn with(mut self, desc: ProviderDescriptor) -> Self {
+        let url = format!("https://{}.example.invalid/manifest.json", desc.id);
+        self.state.add_provider(desc, &url);
+        self
+    }
+
+    fn track(&mut self, effects: &[Effect]) {
+        for e in effects {
+            match e {
+                Effect::SetTimer { id, at } => {
+                    self.timers.insert(*id, *at);
+                }
+                Effect::CancelTimer(id) => {
+                    self.timers.remove(id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn msg(&mut self, msg: Msg) -> Vec<Effect> {
+        let fx = update(&mut self.state, msg, self.now);
+        self.track(&fx);
+        fx
+    }
+
+    fn send(&mut self, cmd: Command) -> Vec<Effect> {
+        self.msg(Msg::Cmd(cmd))
+    }
+
+    fn respond(&mut self, req: RequestId, result: Answer) -> Vec<Effect> {
+        self.msg(Msg::Response {
+            req,
+            elapsed: Duration::from_millis(100),
+            result,
+        })
+    }
+
+    /// Moves the clock, firing due timers in order.
+    fn advance(&mut self, by: Duration) -> Vec<Effect> {
+        let end = self.now + by;
+        let mut all = Vec::new();
+        loop {
+            let due = self
+                .timers
+                .iter()
+                .filter(|(_, at)| **at <= end)
+                .min_by_key(|(_, at)| **at)
+                .map(|(id, at)| (*id, *at));
+            let Some((id, at)) = due else { break };
+            self.timers.remove(&id);
+            self.now = at;
+            all.extend(self.msg(Msg::Timer(id)));
+        }
+        self.now = end;
+        all
+    }
+
+    fn view(&self, id: u64) -> View {
+        view(&self.state, QueryId(id), self.now).expect("query exists")
+    }
+}
+
+// ---- builders -----------------------------------------------------------------------
+
+fn movie() -> ContentType {
+    ContentType::movie()
+}
+
+fn cap(resource: ResourceKind, prefixes: Option<&[&str]>) -> Capability {
+    Capability {
+        resource,
+        types: vec![movie(), ContentType::series()],
+        id_prefixes: prefixes.map(|p| p.iter().map(|s| s.to_string()).collect()),
+    }
+}
+
+fn desc(id: &str, caps: Vec<Capability>, catalogs: Vec<CatalogDescriptor>) -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: ProviderId::new(id),
+        name: id.to_uppercase(),
+        version: "1.0.0".to_string(),
+        kind: ProviderKind::StremioAddon,
+        capabilities: caps,
+        catalogs,
+        flags: ProviderFlags::default(),
+    }
+}
+
+fn searchable(id: &str) -> ProviderDescriptor {
+    let catalog = CatalogDescriptor::new("top", movie(), "Top", vec![ExtraDef::optional("search")]);
+    desc(id, vec![cap(ResourceKind::Catalog, None)], vec![catalog])
+}
+
+fn full(id: &str) -> ProviderDescriptor {
+    let catalog = CatalogDescriptor::new("top", movie(), "Top", vec![ExtraDef::optional("skip")]);
+    desc(
+        id,
+        vec![
+            cap(ResourceKind::Catalog, None),
+            cap(ResourceKind::Meta, Some(&["tt"])),
+            cap(ResourceKind::Stream, Some(&["tt"])),
+            cap(ResourceKind::Subtitles, Some(&["tt"])),
+        ],
+        vec![catalog],
+    )
+}
+
+fn preview(provider: &str, id: &str) -> MediaPreview {
+    MediaPreview {
+        media: MediaRef::new(movie(), id),
+        title: format!("Film {id}"),
+        poster: None,
+        poster_shape: None,
+        year_text: None,
+        provider: ProviderId::new(provider),
+    }
+}
+
+fn catalog(provider: &str, ids: &[&str], skip: u32) -> Answer {
+    let items = ids.iter().map(|id| preview(provider, id)).collect();
+    Ok(Parsed::clean(ProviderResponse::Catalog(Page::from_items(
+        items, skip,
+    ))))
+}
+
+fn fail(kind: FailureKind) -> Answer {
+    Err(ProviderError::new(kind, "test"))
+}
+
+fn fetches(fx: &[Effect]) -> Vec<(RequestId, String, ProviderRequest)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Fetch {
+                req,
+                provider,
+                request,
+                ..
+            } => Some((*req, provider.as_str().to_string(), request.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn req_for(fx: &[Effect], provider: &str) -> RequestId {
+    fetches(fx)
+        .into_iter()
+        .find(|(_, p, _)| p == provider)
+        .map(|(r, _, _)| r)
+        .expect("a fetch for the provider")
+}
+
+fn search(text: &str) -> QueryKind {
+    QueryKind::Search {
+        text: text.to_string(),
+    }
+}
+
+fn subscribe(id: u64, kind: QueryKind) -> Command {
+    Command::Subscribe {
+        id: QueryId(id),
+        kind,
+    }
+}
+
+fn outcome_of(view: &View, provider: &str) -> AddonOutcome {
+    let outcomes = match view {
+        View::Search(v) => &v.outcomes,
+        View::Meta(v) => &v.outcomes,
+        View::Streams(v) => &v.outcomes,
+        View::Subtitles(v) => &v.outcomes,
+        _ => panic!("view without outcomes"),
+    };
+    outcomes
+        .iter()
+        .find(|o| o.provider.as_str() == provider)
+        .map(|o| o.outcome.clone())
+        .expect("outcome for provider")
+}
+
+fn open_breaker(h: &mut Harness, provider: &str, resource: ResourceKind) {
+    let cfg = h.state.cfg.breaker.clone();
+    let health = h.state.health.entry(ProviderId::new(provider)).or_default();
+    for _ in 0..cfg.consecutive {
+        let kind = FailureKind::HttpStatus(500);
+        health.record(
+            &resource,
+            CallResult::Failure,
+            None,
+            Some(&kind),
+            h.now,
+            &cfg,
+        );
+    }
+}
+
+// ---- search -------------------------------------------------------------------------
+
+#[test]
+fn search_reports_every_kind_of_outcome() {
+    let not_eligible = desc("e", vec![cap(ResourceKind::Stream, None)], vec![]);
+    let mut h = Harness::new()
+        .with(searchable("a"))
+        .with(searchable("b"))
+        .with(searchable("c"))
+        .with(searchable("d"))
+        .with(not_eligible);
+    open_breaker(&mut h, "d", ResourceKind::Catalog);
+
+    let fx = h.send(subscribe(1, search("film")));
+    assert_eq!(fetches(&fx).len(), 3, "d is resting, e has no search");
+    let slow = req_for(&fx, "b");
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt0000001"], 0));
+    h.respond(req_for(&fx, "c"), fail(FailureKind::HttpStatus(503)));
+
+    let View::Search(v) = h.view(1) else { panic!() };
+    assert_eq!(v.hits.len(), 1);
+    assert!(!v.complete);
+
+    let fx = h.advance(Duration::from_secs(8));
+    assert!(fx.contains(&Effect::Cancel { req: slow }));
+    let v = h.view(1);
+    assert!(matches!(
+        outcome_of(&v, "a"),
+        AddonOutcome::Ok { count: 1, .. }
+    ));
+    assert!(matches!(
+        outcome_of(&v, "b"),
+        AddonOutcome::Failed {
+            kind: FailureKind::Timeout {
+                phase: Phase::Overall
+            },
+            ..
+        }
+    ));
+    assert!(matches!(
+        outcome_of(&v, "c"),
+        AddonOutcome::Failed {
+            kind: FailureKind::HttpStatus(503),
+            ..
+        }
+    ));
+    assert_eq!(
+        outcome_of(&v, "d"),
+        AddonOutcome::Skipped(SkipReason::CircuitOpen)
+    );
+    assert!(matches!(
+        outcome_of(&v, "e"),
+        AddonOutcome::Skipped(SkipReason::NotEligible(_))
+    ));
+    let View::Search(v) = v else { panic!() };
+    assert!(v.complete);
+}
+
+#[test]
+fn deadline_cancels_the_slow_provider() {
+    let mut h = Harness::new().with(searchable("a")).with(searchable("b"));
+    let fx = h.send(subscribe(1, search("film")));
+    let rb = req_for(&fx, "b");
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt0000001"], 0));
+    let fx = h.advance(Duration::from_secs(8));
+    assert!(fx.contains(&Effect::Cancel { req: rb }));
+    let View::Search(v) = h.view(1) else { panic!() };
+    assert!(v.complete);
+}
+
+#[test]
+fn unsubscribe_cancels_and_drops_late_answers() {
+    let mut h = Harness::new().with(searchable("a")).with(searchable("b"));
+    let fx = h.send(subscribe(1, search("film")));
+    let (ra, rb) = (req_for(&fx, "a"), req_for(&fx, "b"));
+    let fx = h.send(Command::Unsubscribe(QueryId(1)));
+    assert!(fx.contains(&Effect::Cancel { req: ra }));
+    assert!(fx.contains(&Effect::Cancel { req: rb }));
+    assert!(fx.contains(&Effect::CancelTimer(TimerId::Deadline(QueryId(1)))));
+    let late = h.respond(ra, catalog("a", &["tt1"], 0));
+    assert!(late.is_empty());
+    assert!(h.state.inflight.is_empty());
+}
+
+#[test]
+fn stale_answer_does_not_leak_into_a_new_query() {
+    let mut h = Harness::new().with(searchable("a"));
+    let fx = h.send(subscribe(1, search("old")));
+    let old = req_for(&fx, "a");
+    let fx = h.send(subscribe(1, search("new")));
+    let new = req_for(&fx, "a");
+    assert_ne!(old, new);
+    h.respond(old, catalog("a", &["tt0000009"], 0));
+    let View::Search(v) = h.view(1) else { panic!() };
+    assert!(v.hits.is_empty(), "the old answer must be ignored");
+    h.respond(new, catalog("a", &["tt0000001"], 0));
+    let View::Search(v) = h.view(1) else { panic!() };
+    assert_eq!(v.hits.len(), 1);
+}
+
+// ---- scheduler ----------------------------------------------------------------------
+
+#[test]
+fn scheduler_queues_fifo_and_drops_queued_on_cancel() {
+    let many = (0..3)
+        .map(|i| {
+            CatalogDescriptor::new(
+                format!("c{i}"),
+                movie(),
+                "C",
+                vec![ExtraDef::optional("search")],
+            )
+        })
+        .collect();
+    let mut h = Harness::new().with(desc("a", vec![cap(ResourceKind::Catalog, None)], many));
+    h.state.cfg.max_per_provider = 1;
+    let fx = h.send(subscribe(1, search("x")));
+    let first = fetches(&fx);
+    assert_eq!(first.len(), 1, "only one may run");
+    let r1 = first.first().map(|f| f.0).expect("one fetch");
+    let fx = h.respond(r1, catalog("a", &[], 0));
+    let second = fetches(&fx);
+    assert_eq!(second.len(), 1, "the next queued job starts");
+    let fx = h.send(Command::Unsubscribe(QueryId(1)));
+    assert_eq!(
+        fx.iter()
+            .filter(|e| matches!(e, Effect::Cancel { .. }))
+            .count(),
+        1
+    );
+    assert!(
+        fetches(&fx).is_empty(),
+        "queued jobs are dropped, not started"
+    );
+}
+
+// ---- breaker ------------------------------------------------------------------------
+
+#[test]
+fn breaker_open_half_open_closed_and_longer_cooldown() {
+    let mut h = Harness::new().with(searchable("a"));
+    let pid = ProviderId::new("a");
+    for i in 0..5 {
+        let fx = h.send(subscribe(i, search("x")));
+        h.respond(req_for(&fx, "a"), fail(FailureKind::HttpStatus(500)));
+    }
+    let state = h
+        .state
+        .health
+        .get(&pid)
+        .map(|x| x.breaker(&ResourceKind::Catalog));
+    assert!(matches!(state, Some(BreakerState::Open { .. })));
+
+    let fx = h.send(subscribe(10, search("x")));
+    assert!(fetches(&fx).is_empty(), "open: nothing is sent");
+
+    h.advance(Duration::from_secs(31));
+    let fx = h.send(subscribe(11, search("x")));
+    let probe = req_for(&fx, "a");
+    h.respond(
+        probe,
+        fail(FailureKind::Network(duckly_model::NetErrorKind::Reset)),
+    );
+    let state = h
+        .state
+        .health
+        .get(&pid)
+        .map(|x| x.breaker(&ResourceKind::Catalog));
+    assert!(
+        matches!(state, Some(BreakerState::Open { cooldown, .. }) if cooldown == Duration::from_secs(60)),
+        "a failed probe doubles the cooldown: {state:?}"
+    );
+
+    h.advance(Duration::from_secs(61));
+    let fx = h.send(subscribe(12, search("x")));
+    h.respond(req_for(&fx, "a"), catalog("a", &[], 0));
+    let state = h
+        .state
+        .health
+        .get(&pid)
+        .map(|x| x.breaker(&ResourceKind::Catalog));
+    assert_eq!(state, Some(BreakerState::Closed));
+}
+
+#[test]
+fn client_errors_do_not_open_the_breaker() {
+    let mut h = Harness::new().with(searchable("a"));
+    for i in 0..8 {
+        let fx = h.send(subscribe(i, search("x")));
+        h.respond(req_for(&fx, "a"), fail(FailureKind::HttpStatus(404)));
+    }
+    let pid = ProviderId::new("a");
+    let state = h
+        .state
+        .health
+        .get(&pid)
+        .map(|x| x.breaker(&ResourceKind::Catalog));
+    assert_eq!(state, Some(BreakerState::Closed));
+}
+
+// ---- shelves and paging -------------------------------------------------------------
+
+fn shelf(provider: &str, extras: duckly_model::Extras) -> QueryKind {
+    QueryKind::Shelf {
+        provider: ProviderId::new(provider),
+        catalog_id: "top".to_string(),
+        content_type: movie(),
+        extras,
+    }
+}
+
+#[test]
+fn pagination_moves_skip_and_stops_at_an_empty_page() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, shelf("a", Default::default())));
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt1", "tt2"], 0));
+    let View::Shelf(v) = h.view(1) else { panic!() };
+    assert_eq!(v.next_skip, Some(2));
+
+    let fx = h.send(Command::LoadMore { id: QueryId(1) });
+    let (req, _, request) = fetches(&fx).into_iter().next().expect("next page");
+    let ProviderRequest::Catalog { extras, .. } = request else {
+        panic!()
+    };
+    assert_eq!(extras.skip, Some(2));
+    h.respond(req, catalog("a", &[], 2));
+
+    let View::Shelf(v) = h.view(1) else { panic!() };
+    assert_eq!(v.next_skip, None);
+    assert!(matches!(v.state, Loadable::Ready(ref items) if items.len() == 2));
+    assert!(fetches(&h.send(Command::LoadMore { id: QueryId(1) })).is_empty());
+}
+
+#[test]
+fn missing_required_extra_is_not_sent() {
+    let catalog = CatalogDescriptor::new(
+        "top",
+        movie(),
+        "By genre",
+        vec![ExtraDef::mandatory("genre")],
+    );
+    let mut h = Harness::new().with(desc(
+        "a",
+        vec![cap(ResourceKind::Catalog, None)],
+        vec![catalog],
+    ));
+    let fx = h.send(subscribe(1, shelf("a", Default::default())));
+    assert!(fetches(&fx).is_empty());
+    let target = h
+        .state
+        .queries
+        .get(&QueryId(1))
+        .and_then(|q| q.targets.values().next().cloned());
+    assert!(matches!(
+        target,
+        Some(AddonOutcome::Failed { kind: FailureKind::InvalidRequest { ref path }, .. }) if path == "extras.genre"
+    ));
+}
+
+#[test]
+fn home_has_one_shelf_per_feed_catalog() {
+    let mut h = Harness::new().with(full("a")).with(searchable("b"));
+    let fx = h.send(subscribe(1, QueryKind::Home));
+    assert_eq!(fetches(&fx).len(), 2);
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt1"], 0));
+    let View::Home(v) = h.view(1) else { panic!() };
+    assert_eq!(v.shelves.len(), 2);
+    assert!(matches!(
+        v.shelves.first().map(|s| &s.state),
+        Some(Loadable::Ready(_))
+    ));
+    assert!(matches!(
+        v.shelves.get(1).map(|s| &s.state),
+        Some(Loadable::Loading)
+    ));
+}
+
+// ---- meta with hedging --------------------------------------------------------------
+
+fn details(provider: &str, id: &str) -> Answer {
+    let d = MediaDetails::new(
+        MediaRef::new(movie(), id),
+        "Example",
+        ProviderId::new(provider),
+    );
+    Ok(Parsed::clean(ProviderResponse::Meta(Box::new(d))))
+}
+
+fn meta(id: &str) -> QueryKind {
+    QueryKind::Meta(MediaRef::new(movie(), id))
+}
+
+#[test]
+fn hedging_asks_the_next_provider_and_cancels_the_loser() {
+    let mut h = Harness::new().with(full("a")).with(full("b"));
+    let fx = h.send(subscribe(1, meta("tt0000001")));
+    assert_eq!(fetches(&fx).len(), 1, "only the best provider first");
+    let ra = req_for(&fx, "a");
+
+    let fx = h.advance(Duration::from_millis(1500));
+    let rb = req_for(&fx, "b");
+    let fx = h.respond(rb, details("b", "tt0000001"));
+    assert!(
+        fx.contains(&Effect::Cancel { req: ra }),
+        "the slow one is cancelled"
+    );
+
+    let v = h.view(1);
+    assert!(matches!(outcome_of(&v, "b"), AddonOutcome::Ok { .. }));
+    assert!(matches!(
+        outcome_of(&v, "a"),
+        AddonOutcome::Failed {
+            kind: FailureKind::Cancelled,
+            ..
+        }
+    ));
+    let View::Meta(v) = v else { panic!() };
+    assert!(matches!(v.state, Loadable::Ready(_)));
+    assert!(
+        h.respond(ra, details("a", "tt0000001")).is_empty(),
+        "late answer dropped"
+    );
+}
+
+#[test]
+fn meta_failure_moves_on_without_waiting() {
+    let mut h = Harness::new().with(full("a")).with(full("b"));
+    let fx = h.send(subscribe(1, meta("tt0000001")));
+    let fx = h.respond(req_for(&fx, "a"), fail(FailureKind::HttpStatus(500)));
+    let rb = req_for(&fx, "b");
+    h.respond(rb, fail(FailureKind::HttpStatus(500)));
+    let View::Meta(v) = h.view(1) else { panic!() };
+    assert!(matches!(v.state, Loadable::Failed(_)));
+}
+
+#[test]
+fn meta_skips_providers_without_the_prefix() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, meta("kitsu:1")));
+    assert!(fetches(&fx).is_empty());
+    assert!(matches!(
+        outcome_of(&h.view(1), "a"),
+        AddonOutcome::Skipped(SkipReason::NotEligible(_))
+    ));
+}
+
+// ---- streams and playback -----------------------------------------------------------
+
+fn video() -> VideoRef {
+    VideoRef::new(movie(), "tt0000001")
+}
+
+fn candidate(provider: &str, id: &str, source: StreamSource, name: &str) -> StreamCandidate {
+    StreamCandidate {
+        id: StreamId::new(id),
+        provider: ProviderId::new(provider),
+        source,
+        raw_name: Some(name.to_string()),
+        raw_title: None,
+        attrs: StreamAttrs::default(),
+        hints: StreamHints::default(),
+        embedded_subtitles: Vec::new(),
+    }
+}
+
+fn url(text: &str) -> Url {
+    Url::parse(text).expect("valid test url")
+}
+
+fn streams_answer(list: Vec<StreamCandidate>) -> Answer {
+    Ok(Parsed::clean(ProviderResponse::Streams(list)))
+}
+
+#[test]
+fn unsupported_streams_are_kept_but_hidden() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let torrent = StreamSource::Torrent {
+        info_hash: "0123".to_string(),
+        file_idx: Some(1),
+        sources: Vec::new(),
+    };
+    let direct = StreamSource::Url {
+        url: url("https://v.example.invalid/1.mp4"),
+    };
+    h.respond(
+        req_for(&fx, "a"),
+        streams_answer(vec![
+            candidate("a", "t", torrent, "2160p"),
+            candidate("a", "d", direct, "1080p"),
+        ]),
+    );
+    let View::Streams(v) = h.view(1) else {
+        panic!()
+    };
+    assert_eq!(v.items.len(), 1);
+    assert_eq!(v.unsupported.len(), 1);
+    assert_eq!(
+        v.unsupported.first().and_then(|r| r.unsupported.clone()),
+        Some(Unsupported::NeedsResolver {
+            kind: "torrent".to_string()
+        })
+    );
+    assert!(v.complete);
+
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("t"),
+        video: video(),
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::PlaybackFailed { error, .. })) if error.unsupported.is_some()
+    ));
+}
+
+struct EmptyBytes;
+
+#[async_trait::async_trait]
+impl ByteSource for EmptyBytes {
+    fn len(&self) -> Option<u64> {
+        Some(0)
+    }
+    async fn read_at(&self, _: u64, _: usize) -> std::io::Result<bytes::Bytes> {
+        Ok(bytes::Bytes::new())
+    }
+}
+
+fn streams_with_direct(h: &mut Harness) {
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let direct = StreamSource::Url {
+        url: url("https://v.example.invalid/1.mp4"),
+    };
+    let mut c = candidate("a", "d", direct, "1080p");
+    c.hints.proxy_request_headers = vec![
+        ("User-Agent".to_string(), "duckly".to_string()),
+        ("X-Evil".to_string(), "1".to_string()),
+    ];
+    h.respond(req_for(&fx, "a"), streams_answer(vec![c]));
+}
+
+#[test]
+fn bytes_without_gateway_needs_gateway() {
+    let mut h = Harness::new().with(full("a"));
+    streams_with_direct(&mut h);
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("d"),
+        video: video(),
+    });
+    let Some(Effect::Resolve { req, headers, .. }) = fx.first().cloned() else {
+        panic!()
+    };
+    assert_eq!(
+        headers,
+        vec![("User-Agent".to_string(), "duckly".to_string())]
+    );
+    let fx = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::PlaybackFailed { error, .. }))
+            if error.unsupported == Some(Unsupported::NeedsGateway)
+    ));
+}
+
+#[test]
+fn direct_playback_then_progress_and_watched() {
+    let mut h = Harness::new().with(full("a"));
+    streams_with_direct(&mut h);
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("d"),
+        video: video(),
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!()
+    };
+    let fx = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Direct {
+            url: url("https://v.example.invalid/1.mp4"),
+            headers: Vec::new(),
+        }),
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::PlaybackReady { handle, .. })) if matches!(handle.target, PlayTarget::Direct { .. })
+    ));
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::RememberStream(_))))
+    );
+
+    let pos = |ms| {
+        Command::PlayerReport(PlayerReport::Position {
+            position_ms: ms,
+            duration_ms: Some(100_000),
+        })
+    };
+    let first = h.send(pos(1_000));
+    assert_eq!(first.len(), 1, "first position is saved");
+    assert!(h.send(pos(2_000)).is_empty(), "not again within 10 s");
+    h.advance(Duration::from_secs(10));
+    let fx = h.send(pos(95_000));
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::UpsertProgress(_))))
+    );
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::Persist(StoreOp::SetWatched { watched: true, .. })
+    )));
+}
+
+#[test]
+fn subtitle_hash_only_goes_to_allowed_providers() {
+    let mut allowed = full("a");
+    allowed.flags.send_video_hash = true;
+    let mut h = Harness::new().with(allowed).with(full("b"));
+    let hints = duckly_model::SubtitleHints {
+        video_hash: Some("abc".to_string()),
+        video_size: Some(1),
+        filename: None,
+    };
+    let fx = h.send(subscribe(
+        1,
+        QueryKind::Subtitles {
+            video: video(),
+            hints,
+        },
+    ));
+    for (_, provider, request) in fetches(&fx) {
+        let ProviderRequest::Subtitles { hints, .. } = request else {
+            panic!()
+        };
+        assert_eq!(hints.video_hash.is_some(), provider == "a", "{provider}");
+    }
+}
+
+// ---- install ------------------------------------------------------------------------
+
+fn install(h: &mut Harness, id: &str) -> Option<duckly_protocol::InstallPreview> {
+    let fx = h.send(Command::InstallAddon {
+        url: format!(" stremio://{id}.example.invalid/manifest.json#x "),
+    });
+    let Some(Effect::Probe { req, url }) = fx.first().cloned() else {
+        return None;
+    };
+    assert_eq!(url.scheme(), "https");
+    assert!(url.fragment().is_none());
+    let fx = h.msg(Msg::Probed {
+        req,
+        result: Ok(Parsed::clean(full(id))),
+    });
+    match fx.first() {
+        Some(Effect::Emit(Event::InstallPreview(p))) => Some(p.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn install_needs_confirmation_and_warns_about_overlap() {
+    let mut h = Harness::new().with(full("old"));
+    let preview = install(&mut h, "new").expect("a preview");
+    assert!(
+        !h.state.providers.contains_key(&ProviderId::new("new")),
+        "not yet installed"
+    );
+    assert!(preview.warnings.iter().any(|w| w.contains("same streams")));
+
+    let fx = h.send(Command::ConfirmInstall {
+        preview_id: preview.preview_id,
+    });
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::UpsertProvider(_))))
+    );
+    assert!(fx.iter().any(|e| matches!(e, Effect::RegisterProvider(_))));
+    assert!(h.state.providers.contains_key(&ProviderId::new("new")));
+
+    let again = install(&mut h, "new").expect("a preview");
+    assert!(!again.errors.is_empty(), "duplicate install is blocked");
+}
+
+#[test]
+fn install_preview_expires() {
+    let mut h = Harness::new();
+    let preview = install(&mut h, "x").expect("a preview");
+    h.advance(Duration::from_secs(601));
+    let fx = h.send(Command::ConfirmInstall {
+        preview_id: preview.preview_id,
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::Notice { .. }))
+    ));
+    assert!(h.state.providers.is_empty());
+}
+
+// ---- determinism --------------------------------------------------------------------
+
+#[test]
+fn replaying_the_same_messages_gives_the_same_result() {
+    let run = || {
+        let mut h = Harness::new().with(searchable("a")).with(searchable("b"));
+        let start = h.now;
+        let fx = h.send(subscribe(1, search("film")));
+        let mut log = vec![format!("{fx:?}")];
+        log.push(format!(
+            "{:?}",
+            h.respond(req_for(&fx, "a"), catalog("a", &["tt1"], 0))
+        ));
+        log.push(format!("{:?}", h.advance(Duration::from_secs(8))));
+        log.push(format!("{:?}", h.view(1)));
+        // Instants differ between runs; compare everything else.
+        log.join("\n").replace(&format!("{start:?}"), "T0")
+    };
+    let (a, b) = (run(), run());
+    let strip = |s: &str| {
+        s.split("at: Instant")
+            .map(|part| part.split_once('}').map_or(part, |(_, rest)| rest))
+            .collect::<String>()
+    };
+    assert_eq!(strip(&a), strip(&b));
+}

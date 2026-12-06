@@ -1,0 +1,117 @@
+//! What a client can ask for.
+
+use duckly_model::{
+    ContentType, Extras, MediaRef, ProviderId, QueryId, StreamId, SubtitleHints, VideoRef,
+};
+use serde::{Deserialize, Serialize};
+
+/// What a live query asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum QueryKind {
+    /// Installed providers and their health.
+    Addons,
+    /// One shelf per feed catalog of every enabled provider.
+    Home,
+    /// One catalog of one provider, with paging.
+    Shelf {
+        /// The provider.
+        provider: ProviderId,
+        /// Catalog id.
+        catalog_id: String,
+        /// Catalog content type.
+        content_type: ContentType,
+        /// Genre and other extras (`skip` is managed by `LoadMore`).
+        extras: Extras,
+    },
+    /// Free-text search across all enabled providers.
+    Search {
+        /// What the user typed.
+        text: String,
+    },
+    /// Details of one item.
+    Meta(MediaRef),
+    /// Playable sources for one video, ranked.
+    Streams(VideoRef),
+    /// Subtitles for one video.
+    Subtitles {
+        /// The video.
+        video: VideoRef,
+        /// Facts about the file that help matching.
+        hints: SubtitleHints,
+    },
+}
+
+/// What the player tells the engine while playing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum PlayerReport {
+    /// Current position, sent regularly.
+    Position {
+        /// Position in milliseconds.
+        position_ms: u64,
+        /// Length of the video, when known.
+        duration_ms: Option<u64>,
+    },
+    /// Playback was paused.
+    Paused,
+    /// Playback reached the end.
+    Ended,
+    /// The player failed.
+    Error(String),
+}
+
+/// Something a client asks the engine to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Command {
+    /// Start a live query. Reusing an id replaces the old query.
+    Subscribe {
+        /// Chosen by the caller (the engine hands them out).
+        id: QueryId,
+        /// What to look for.
+        kind: QueryKind,
+    },
+    /// Stop a live query and cancel everything it still waits for.
+    Unsubscribe(QueryId),
+    /// Load the next page of a shelf.
+    LoadMore {
+        /// The shelf query.
+        id: QueryId,
+    },
+    /// Fetch a manifest and answer with `Event::InstallPreview`. Nothing is installed yet.
+    InstallAddon {
+        /// The manifest URL as the user typed it.
+        url: String,
+    },
+    /// Install what a preview showed.
+    ConfirmInstall {
+        /// Id from `InstallPreview`.
+        preview_id: u64,
+    },
+    /// Uninstall a provider.
+    RemoveAddon(ProviderId),
+    /// Switch a provider on or off.
+    EnableAddon(ProviderId, bool),
+    /// New provider priority, first is most preferred.
+    ReorderAddons(Vec<ProviderId>),
+    /// Prepare a stream for the player. Answered with `PlaybackReady` or `PlaybackFailed`.
+    PreparePlayback {
+        /// A stream from a live `Streams` query.
+        stream: StreamId,
+        /// The video it plays.
+        video: VideoRef,
+    },
+    /// Progress from the player.
+    PlayerReport(PlayerReport),
+    /// Mark a video as watched or not.
+    MarkWatched {
+        /// The video.
+        video: VideoRef,
+        /// New state.
+        watched: bool,
+    },
+}

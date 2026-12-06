@@ -98,6 +98,7 @@ pub fn to_descriptor(manifest: &Manifest, id: ProviderId) -> ProviderDescriptor 
             adult: manifest.behavior_hints.adult,
             configurable: manifest.behavior_hints.configurable,
             configuration_required: manifest.behavior_hints.configuration_required,
+            send_video_hash: false,
         },
     }
 }
