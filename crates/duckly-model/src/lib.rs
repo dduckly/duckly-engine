@@ -5,7 +5,9 @@ mod content;
 mod descriptors;
 mod details;
 mod ids;
+mod parsed;
 mod streams;
+mod subtitles;
 mod time;
 
 pub use catalog::{Extras, MediaPreview, Page, PosterShape};
@@ -16,5 +18,9 @@ pub use descriptors::{
 };
 pub use details::{MediaDetails, VideoEntry};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
-pub use streams::{StreamHints, StreamSource};
+pub use parsed::{Parsed, Warning};
+pub use streams::{
+    Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamSource,
+};
+pub use subtitles::{LangTag, SubOrigin, SubtitleCandidate};
 pub use time::Timestamp;

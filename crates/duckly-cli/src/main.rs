@@ -1,30 +1,34 @@
 //! Developer CLI for duckly. For now a scratch pad that exercises the model crate.
 
-use duckly_model::StreamSource;
-use url::Url;
+use duckly_model::{Parsed, Warning};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sources = [
-        StreamSource::Url {
-            url: Url::parse("https://example.invalid/v/1.mp4")?,
-        },
-        StreamSource::YouTube {
-            video_id: "abc123XYZ00".to_string(),
-        },
-        StreamSource::External {
-            url: Url::parse("https://example.invalid/watch/1")?,
-        },
-        StreamSource::Torrent {
-            info_hash: "0123456789abcdef0123456789abcdef01234567".to_string(),
-            file_idx: Some(1),
-            sources: Vec::new(),
-        },
-        StreamSource::Unknown(serde_json::json!({ "weird": true })),
-    ];
+/// Parses years; a bad item becomes a warning instead of failing the whole list.
+fn parse_years(raw: &[&str]) -> Parsed<Vec<u32>> {
+    let mut years = Vec::new();
+    let mut warnings = Vec::new();
 
-    for source in &sources {
-        println!("{:<9} {}", source.label(), serde_json::to_string(source)?);
+    for (i, text) in raw.iter().enumerate() {
+        match text.parse::<u32>() {
+            Ok(year) => years.push(year),
+            Err(e) => warnings.push(Warning::new(
+                format!("items[{i}]"),
+                format!("not a number: {e}"),
+            )),
+        }
     }
 
-    Ok(())
+    Parsed::with_warnings(years, warnings)
+}
+
+fn main() {
+    let parsed = parse_years(&["1999", "abc", "2010"]);
+
+    println!("parsed: {:?}", parsed.value);
+    println!("warnings: {}", parsed.warnings.len());
+    for w in &parsed.warnings {
+        println!("  {}: {}", w.path, w.message);
+    }
+
+    let count = parsed.map(|years| years.len());
+    println!("count = {}, clean? {}", count.value, count.is_clean());
 }

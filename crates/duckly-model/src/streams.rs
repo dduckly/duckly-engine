@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use crate::{LangTag, ProviderId, StreamId, SubtitleCandidate};
+
 /// The origin of a stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,4 +69,104 @@ pub struct StreamHints {
     pub filename: Option<String>,
     /// Allowed countries, ISO 3166-1 alpha-3, lowercase.
     pub country_whitelist: Vec<String>,
+}
+
+/// Video resolution, ordered from lowest to highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Resolution {
+    /// 480p.
+    P480,
+    /// 720p.
+    P720,
+    /// 1080p.
+    P1080,
+    /// 2160p (4K, UHD).
+    P2160,
+}
+
+/// Video codec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Codec {
+    /// H.264 / AVC / x264.
+    H264,
+    /// H.265 / HEVC / x265.
+    Hevc,
+    /// AV1.
+    Av1,
+}
+
+/// High dynamic range format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Hdr {
+    /// HDR10.
+    Hdr10,
+    /// HDR10+.
+    Hdr10Plus,
+    /// Dolby Vision.
+    DolbyVision,
+}
+
+/// Kind of release the video was made from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SourceKind {
+    /// Web download.
+    WebDl,
+    /// Web rip.
+    WebRip,
+    /// Blu-ray.
+    BluRay,
+    /// Blu-ray rip.
+    BdRip,
+    /// Television capture.
+    Hdtv,
+    /// Camera recording.
+    Cam,
+}
+
+/// Facts guessed from a stream's name and title. Heuristic: may be wrong or missing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StreamAttrs {
+    /// Resolution, if found.
+    pub resolution: Option<Resolution>,
+    /// Codec, if found.
+    pub codec: Option<Codec>,
+    /// HDR format, if found.
+    pub hdr: Option<Hdr>,
+    /// Release kind, if found.
+    pub source_kind: Option<SourceKind>,
+    /// Size in bytes, if found.
+    pub size_bytes: Option<u64>,
+    /// Audio languages, if found.
+    pub audio_langs: Vec<LangTag>,
+    /// Fraction of attributes found, from 0.0 to 1.0.
+    pub confidence: f32,
+}
+
+/// One playable option for a video, as offered by one provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamCandidate {
+    /// Stable id of this stream.
+    pub id: StreamId,
+    /// Which provider offered it.
+    pub provider: ProviderId,
+    /// Where it comes from.
+    pub source: StreamSource,
+    /// Original `name` from the provider. Never discarded.
+    pub raw_name: Option<String>,
+    /// Original `description` or `title` from the provider. Never discarded.
+    pub raw_title: Option<String>,
+    /// Attributes guessed from the raw texts.
+    pub attrs: StreamAttrs,
+    /// Extra hints from the provider.
+    pub hints: StreamHints,
+    /// Subtitles that came inside the stream object.
+    pub embedded_subtitles: Vec<SubtitleCandidate>,
 }
