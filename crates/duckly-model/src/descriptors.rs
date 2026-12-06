@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ContentType;
+use crate::{ContentType, ProviderId};
 
 /// Kind of resource a provider can serve.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -92,5 +92,92 @@ impl CatalogRole {
             Some(_) => Self::Searchable,
             None => Self::Feed,
         }
+    }
+}
+
+/// A catalog offered by a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogDescriptor {
+    /// Id of the catalog, unique within the provider and type.
+    pub catalog_id: String,
+    /// Type of items in the catalog.
+    pub content_type: ContentType,
+    /// Human-readable name.
+    pub name: String,
+    /// Extras the catalog accepts.
+    pub extras: Vec<ExtraDef>,
+    /// How the app should use this catalog (derived from `extras`).
+    pub role: CatalogRole,
+}
+
+impl CatalogDescriptor {
+    /// Creates a catalog and derives its role from the extras.
+    pub fn new(
+        catalog_id: impl Into<String>,
+        content_type: ContentType,
+        name: impl Into<String>,
+        extras: Vec<ExtraDef>,
+    ) -> Self {
+        let role = CatalogRole::from_extras(&extras);
+        Self {
+            catalog_id: catalog_id.into(),
+            content_type,
+            name: name.into(),
+            extras,
+            role,
+        }
+    }
+}
+
+/// What kind of source a provider is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ProviderKind {
+    /// A Stremio-compatible addon.
+    StremioAddon,
+    /// Files on the local disk.
+    LocalFiles,
+    /// Any other kind of source.
+    Other(String),
+}
+
+/// Yes/no properties of a provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderFlags {
+    /// The user marked it as local (loopback or LAN), so it gets relaxed network rules.
+    pub is_local: bool,
+    /// The addon declares adult content.
+    pub adult: bool,
+    /// The addon has a configuration page.
+    pub configurable: bool,
+    /// The addon cannot work until it is configured.
+    pub configuration_required: bool,
+}
+
+/// Full description of a provider: identity, capabilities and catalogs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderDescriptor {
+    /// Unique id of the provider.
+    pub id: ProviderId,
+    /// Human-readable name.
+    pub name: String,
+    /// Version as reported by the provider.
+    pub version: String,
+    /// What kind of source this is.
+    pub kind: ProviderKind,
+    /// Resources the provider can serve.
+    pub capabilities: Vec<Capability>,
+    /// Catalogs the provider offers.
+    pub catalogs: Vec<CatalogDescriptor>,
+    /// Yes/no properties.
+    pub flags: ProviderFlags,
+}
+
+impl ProviderDescriptor {
+    /// Catalogs that can be used for search.
+    pub fn searchable_catalogs(&self) -> impl Iterator<Item = &CatalogDescriptor> {
+        self.catalogs
+            .iter()
+            .filter(|c| matches!(c.role, CatalogRole::Searchable | CatalogRole::SearchOnly))
     }
 }

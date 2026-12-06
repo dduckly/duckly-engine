@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 duckly-model = { path = "../duckly-model" }
+serde_json = "1.0.154"
+url = "2.5.9"
 
 [lints]
 workspace = true

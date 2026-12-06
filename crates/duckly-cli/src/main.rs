@@ -1,26 +1,30 @@
 //! Developer CLI for duckly. For now a scratch pad that exercises the model crate.
 
-use duckly_model::{Capability, CatalogRole, ContentType, ExtraDef, ResourceKind};
+use duckly_model::StreamSource;
+use url::Url;
 
-fn main() {
-    let catalogs = [
-        ("plain list", vec![ExtraDef::optional("skip")]),
-        (
-            "top",
-            vec![ExtraDef::optional("search"), ExtraDef::optional("genre")],
-        ),
-        ("search only", vec![ExtraDef::mandatory("search")]),
-        ("by genre", vec![ExtraDef::mandatory("genre")]),
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let sources = [
+        StreamSource::Url {
+            url: Url::parse("https://example.invalid/v/1.mp4")?,
+        },
+        StreamSource::YouTube {
+            video_id: "abc123XYZ00".to_string(),
+        },
+        StreamSource::External {
+            url: Url::parse("https://example.invalid/watch/1")?,
+        },
+        StreamSource::Torrent {
+            info_hash: "0123456789abcdef0123456789abcdef01234567".to_string(),
+            file_idx: Some(1),
+            sources: Vec::new(),
+        },
+        StreamSource::Unknown(serde_json::json!({ "weird": true })),
     ];
 
-    for (name, extras) in &catalogs {
-        println!("{name}: {:?}", CatalogRole::from_extras(extras));
+    for source in &sources {
+        println!("{:<9} {}", source.label(), serde_json::to_string(source)?);
     }
 
-    let stream_cap = Capability {
-        resource: ResourceKind::Stream,
-        types: vec![ContentType::movie(), ContentType::series()],
-        id_prefixes: Some(vec!["tt".to_string()]),
-    };
-    println!("{stream_cap:?}");
+    Ok(())
 }
