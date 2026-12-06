@@ -6,6 +6,7 @@ mod manifest;
 mod meta;
 mod normalize;
 mod responses;
+mod streams;
 mod urls;
 
 pub use dates::parse_iso8601;
@@ -16,4 +17,5 @@ pub use manifest::{
 pub use meta::parse_meta;
 pub use normalize::to_descriptor;
 pub use responses::{ResponseError, parse_catalog};
+pub use streams::parse_streams;
 pub use urls::{BuildError, base_url, catalog_url, encode_extras, meta_url, stream_url};
