@@ -3,9 +3,12 @@
 use std::time::{Duration, Instant};
 
 use duckly_model::{Parsed, ProviderDescriptor, ProviderId, QueryId, RequestId, StreamSource, Url};
+use std::fmt;
+use std::sync::Arc;
+
 use duckly_ports::{
-    ProviderError, ProviderRequest, ProviderResponse, ResolveError, Resolved, StoreOp,
-    StoreSnapshot, StoredProvider,
+    ByteSource, GatewayError, GatewayMeta, ProviderError, ProviderRequest, ProviderResponse,
+    ResolveError, Resolved, StoreOp, StoreSnapshot, StoredProvider,
 };
 use duckly_protocol::{Command, Event};
 
@@ -50,8 +53,31 @@ pub enum Msg {
         /// What the resolver produced.
         result: Result<Resolved, ResolveError>,
     },
+    /// Answer to `Effect::Publish`: the gateway URL, or why there is none.
+    Published {
+        /// Which playback.
+        req: RequestId,
+        /// Loopback URL the player can open.
+        result: Result<Url, GatewayError>,
+    },
     /// Saved data, loaded once at startup.
     Loaded(StoreSnapshot),
+}
+
+/// A byte source handed to the gateway. Compared by identity, printed by length.
+#[derive(Clone)]
+pub struct SharedSource(pub Arc<dyn ByteSource>);
+
+impl PartialEq for SharedSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::addr_eq(Arc::as_ptr(&self.0), Arc::as_ptr(&other.0))
+    }
+}
+
+impl fmt::Debug for SharedSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SharedSource").field(&self.0.len()).finish()
+    }
 }
 
 /// Something the runtime must do. The reducer only describes it.
@@ -99,6 +125,15 @@ pub enum Effect {
         source: StreamSource,
         /// Headers allowed by the header allowlist.
         headers: Vec<(String, String)>,
+    },
+    /// Publish bytes through the gateway so a player can open them.
+    Publish {
+        /// Id to put on the answer.
+        req: RequestId,
+        /// The bytes.
+        source: SharedSource,
+        /// File name and such, for the content type.
+        meta: GatewayMeta,
     },
     /// Write to the store.
     Persist(StoreOp),

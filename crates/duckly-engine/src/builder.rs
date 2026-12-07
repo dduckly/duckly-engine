@@ -6,7 +6,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use duckly_core::{Config, Msg, Rankers, State};
-use duckly_ports::{GatewayPort, NoGateway, ProviderFactory, Resolver, Store, StoreError};
+use duckly_ports::{
+    GatewayPort, HttpTransport, NoGateway, ProviderFactory, Resolver, Store, StoreError,
+};
 use duckly_protocol::{Event, Level};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -14,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::EngineHandle;
 use crate::actor::Actor;
 use crate::decorators::CacheConfig;
+use crate::images::{ImageConfig, Images};
 use crate::trace::RingTrace;
 
 /// The engine could not start.
@@ -74,6 +77,8 @@ pub struct EngineBuilder {
     rankers: Rankers,
     cache: CacheConfig,
     trace_capacity: usize,
+    transport: Option<Arc<dyn HttpTransport>>,
+    images: ImageConfig,
 }
 
 impl Default for EngineBuilder {
@@ -87,6 +92,8 @@ impl Default for EngineBuilder {
             rankers: Rankers::default(),
             cache: CacheConfig::default(),
             trace_capacity: 50,
+            transport: None,
+            images: ImageConfig::default(),
         }
     }
 }
@@ -110,7 +117,8 @@ impl EngineBuilder {
         self
     }
 
-    /// The gateway slot. `NoGateway` by default; nothing in this build uses another.
+    /// Serves byte sources to players. `NoGateway` by default: bytes-only streams then
+    /// fail with `Unsupported(NeedsGateway)`.
     pub fn gateway(mut self, gateway: Arc<dyn GatewayPort>) -> Self {
         self.gateway = gateway;
         self
@@ -134,13 +142,24 @@ impl EngineBuilder {
         self
     }
 
+    /// The HTTP transport used for images (`EngineHandle::fetch_image`). Without it,
+    /// image requests fail as unsupported.
+    pub fn transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+        self.transport = Some(transport);
+        self
+    }
+
+    /// Image size, time and cache limits.
+    pub fn images(mut self, images: ImageConfig) -> Self {
+        self.images = images;
+        self
+    }
+
     /// Loads saved data and starts the engine. Must be called inside a tokio runtime.
     pub async fn build(self) -> Result<Engine, BuildError> {
         let store = self.store.ok_or(BuildError::MissingStore)?;
         let factory = self.factory.ok_or(BuildError::MissingFactory)?;
         let snapshot = store.load_snapshot().await.map_err(BuildError::Store)?;
-        // Kept only so the slot is part of the composition root; see the gateway notes.
-        let _gateway = self.gateway;
 
         let (inbox_tx, inbox_rx) = mpsc::channel(1024);
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
@@ -170,6 +189,7 @@ impl EngineBuilder {
             providers: HashMap::new(),
             factory,
             resolvers: self.resolvers,
+            gateway: self.gateway,
             cache: self.cache,
             trace: trace.clone(),
             tasks: HashMap::new(),
@@ -191,6 +211,7 @@ impl EngineBuilder {
             next_query: Arc::new(AtomicU64::new(0)),
             trace,
             revision: revision_rx,
+            images: Arc::new(Images::new(self.transport, self.images)),
         };
         Ok(Engine { handle, task })
     }

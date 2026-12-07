@@ -40,6 +40,7 @@ fn route(state: &mut State, msg: Msg, now: Instant) -> Vec<Effect> {
         Msg::Timer(TimerId::Refresh) => install::refresh_all(state, now),
         Msg::Probed { req, result } => install::probed(state, req, result, now),
         Msg::Resolved { req, result } => playback::resolved(state, req, result),
+        Msg::Published { req, result } => playback::published(state, req, result),
         Msg::Loaded(snapshot) => addons::loaded(state, snapshot, now),
     }
 }

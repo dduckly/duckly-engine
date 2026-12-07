@@ -700,11 +700,74 @@ fn bytes_without_gateway_needs_gateway() {
         req,
         result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
     });
+    assert!(
+        matches!(fx.first(), Some(Effect::Publish { req: r, .. }) if *r == req),
+        "bytes go to the gateway"
+    );
+    // `NoGateway` answers Unavailable.
+    let fx = h.msg(Msg::Published {
+        req,
+        result: Err(duckly_ports::GatewayError::Unavailable),
+    });
     assert!(matches!(
         fx.first(),
         Some(Effect::Emit(Event::PlaybackFailed { error, .. }))
             if error.unsupported == Some(Unsupported::NeedsGateway)
     ));
+}
+
+#[test]
+fn bytes_through_a_gateway_play_from_its_url() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let source = StreamSource::Url {
+        url: url("https://v.example.invalid/archive"),
+    };
+    let mut c = candidate("a", "z", source, "1080p");
+    c.hints.filename = Some("film.mkv".to_string());
+    h.respond(req_for(&fx, "a"), streams_answer(vec![c]));
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("z"),
+        video: video(),
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!("resolve")
+    };
+    let fx = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
+    });
+    let Some(Effect::Publish { meta, .. }) = fx.first() else {
+        panic!("publish")
+    };
+    assert_eq!(meta.filename.as_deref(), Some("film.mkv"));
+
+    let local = url("http://127.0.0.1:11470/s/1/film.mkv");
+    let fx = h.msg(Msg::Published {
+        req,
+        result: Ok(local.clone()),
+    });
+    let Some(Effect::Emit(Event::PlaybackReady { handle, .. })) = fx.first() else {
+        panic!("ready: {fx:?}")
+    };
+    assert_eq!(
+        handle.target,
+        PlayTarget::Gateway {
+            url: local,
+            session: req.to_string()
+        }
+    );
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::RememberStream(_))))
+    );
+
+    // A second answer for the same playback is ignored.
+    let late = h.msg(Msg::Published {
+        req,
+        result: Err(duckly_ports::GatewayError::Unavailable),
+    });
+    assert!(late.is_empty());
 }
 
 #[test]

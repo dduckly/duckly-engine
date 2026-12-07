@@ -19,7 +19,7 @@ mod tests;
 
 pub use config::{BreakerConfig, Config};
 pub use health::{Breaker, BreakerState, CallResult, Health};
-pub use msg::{Effect, Msg, TimerId};
+pub use msg::{Effect, Msg, SharedSource, TimerId};
 pub use scheduler::{Job, Scheduler};
 pub use state::{
     Inflight, PendingInstall, PendingPlay, Playing, ProbePurpose, ProviderEntry, Query, QueryData,

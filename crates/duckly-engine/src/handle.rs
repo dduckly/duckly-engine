@@ -9,6 +9,7 @@ use duckly_core::Msg;
 use duckly_model::{
     ContentType, Extras, MediaRef, ProviderId, QueryId, StreamId, SubtitleHints, Url, VideoRef,
 };
+use duckly_ports::Bytes;
 use duckly_protocol::{
     ApiError, Command, ErrorCode, Event, InstallPreview, Level, PlayHandle, PlayerReport,
     QueryKind, View,
@@ -16,6 +17,7 @@ use duckly_protocol::{
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::actor::{Input, Views};
+use crate::images::Images;
 use crate::trace::{RingTrace, explain};
 
 /// The engine has stopped.
@@ -107,6 +109,7 @@ pub struct EngineHandle {
     pub(crate) next_query: Arc<AtomicU64>,
     pub(crate) trace: Arc<RingTrace>,
     pub(crate) revision: watch::Receiver<u64>,
+    pub(crate) images: Arc<Images>,
 }
 
 /// How long `install_addon` and friends wait for their answer event.
@@ -248,6 +251,14 @@ impl EngineHandle {
                 error.retryable = true;
                 Err(error)
             })
+    }
+
+    /// Fetches an image (a poster, a background, a logo) for display. It goes through the
+    /// same transport and security rules as addon requests (https, no private addresses,
+    /// size and time limits) and must answer with an `image/*` content type. Results are
+    /// kept in a memory cache, so asking again is cheap. Errors never contain the URL.
+    pub async fn fetch_image(&self, url: &Url) -> Result<Bytes, ApiError> {
+        self.images.fetch(url).await
     }
 
     /// Fetches a manifest and returns what would be installed. Nothing is installed yet.

@@ -54,8 +54,13 @@ impl Provider for FakeProvider {
         &self.descriptor
     }
 
-    async fn fetch(&self, _req: ProviderRequest, _ctx: &RequestCtx) -> Answer {
+    async fn fetch(&self, req: ProviderRequest, _ctx: &RequestCtx) -> Answer {
         self.counters.started.fetch_add(1, Ordering::SeqCst);
+        if let ProviderRequest::Streams(_) = req {
+            return Ok(Parsed::clean(ProviderResponse::Streams(vec![
+                stream_candidate(&self.descriptor.id),
+            ])));
+        }
         match self.mode {
             Mode::Hang => {
                 // Counted only if the future is dropped while waiting (cancelled).
@@ -85,11 +90,18 @@ fn descriptor(id: &str) -> ProviderDescriptor {
         name: id.to_string(),
         version: "1.0.0".to_string(),
         kind: ProviderKind::StremioAddon,
-        capabilities: vec![Capability {
-            resource: ResourceKind::Catalog,
-            types: vec![ContentType::movie()],
-            id_prefixes: None,
-        }],
+        capabilities: vec![
+            Capability {
+                resource: ResourceKind::Catalog,
+                types: vec![ContentType::movie()],
+                id_prefixes: None,
+            },
+            Capability {
+                resource: ResourceKind::Stream,
+                types: vec![ContentType::movie()],
+                id_prefixes: None,
+            },
+        ],
         catalogs: vec![CatalogDescriptor::new(
             "top",
             ContentType::movie(),
@@ -442,4 +454,173 @@ async fn local_install_is_marked_and_shown() {
         .await;
     assert!(remote_http.is_err(), "plain http needs the local flag");
     engine.shutdown().await;
+}
+
+struct PngTransport;
+
+#[async_trait]
+impl duckly_ports::HttpTransport for PngTransport {
+    async fn get(
+        &self,
+        _req: duckly_ports::HttpRequest,
+    ) -> Result<duckly_ports::HttpResponse, duckly_ports::TransportError> {
+        Ok(duckly_ports::HttpResponse {
+            status: 200,
+            headers: vec![("content-type".to_string(), "image/jpeg".to_string())],
+            body: duckly_ports::Bytes::from_static(b"\xff\xd8jpeg"),
+            timings: duckly_ports::Timings::default(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_handle_fetches_images_through_the_configured_transport() {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot::default(),
+        ops: Mutex::new(Vec::new()),
+    });
+    let factory = Arc::new(FakeFactory {
+        counters: Arc::new(Counters::default()),
+    });
+    let url = duckly_model::Url::parse("https://img.example.invalid/p.jpg").expect("url");
+
+    let without = Engine::builder()
+        .store(store.clone())
+        .factory(factory.clone())
+        .build()
+        .await
+        .expect("engine starts");
+    let error = without
+        .handle()
+        .fetch_image(&url)
+        .await
+        .expect_err("no transport");
+    assert_eq!(error.code, duckly_protocol::ErrorCode::Unsupported);
+    without.shutdown().await;
+
+    let with = Engine::builder()
+        .store(store)
+        .factory(factory)
+        .transport(Arc::new(PngTransport))
+        .build()
+        .await
+        .expect("engine starts");
+    let bytes = with.handle().fetch_image(&url).await.expect("an image");
+    assert_eq!(bytes.as_ref(), b"\xff\xd8jpeg");
+    with.shutdown().await;
+}
+
+// ---- playback through the gateway slot ----------------------------------------------
+
+fn stream_candidate(provider: &ProviderId) -> duckly_model::StreamCandidate {
+    let url = Url::parse("https://v.example.invalid/archive").expect("url");
+    duckly_model::StreamCandidate {
+        id: duckly_model::StreamId::new("s1"),
+        provider: provider.clone(),
+        source: duckly_model::StreamSource::Url { url },
+        raw_name: Some("1080p".to_string()),
+        raw_title: None,
+        attrs: duckly_model::StreamAttrs::default(),
+        hints: duckly_model::StreamHints::default(),
+        embedded_subtitles: Vec::new(),
+    }
+}
+
+struct NoBytes;
+
+#[async_trait]
+impl duckly_ports::ByteSource for NoBytes {
+    fn len(&self) -> Option<u64> {
+        Some(0)
+    }
+    async fn read_at(&self, _: u64, _: usize) -> std::io::Result<duckly_ports::Bytes> {
+        Ok(duckly_ports::Bytes::new())
+    }
+}
+
+/// Resolves every source to bytes, like an archive or torrent resolver would.
+struct BytesResolver;
+
+#[async_trait]
+impl duckly_ports::Resolver for BytesResolver {
+    fn can_resolve(&self, _src: &duckly_model::StreamSource) -> bool {
+        true
+    }
+    async fn resolve(
+        &self,
+        _src: &duckly_model::StreamSource,
+        _ctx: &duckly_ports::ResolveCtx,
+    ) -> Result<duckly_ports::Resolved, duckly_ports::ResolveError> {
+        Ok(duckly_ports::Resolved::Bytes(Arc::new(NoBytes)))
+    }
+}
+
+struct LoopbackGateway;
+
+#[async_trait]
+impl duckly_ports::GatewayPort for LoopbackGateway {
+    async fn publish(
+        &self,
+        _src: Arc<dyn duckly_ports::ByteSource>,
+        _meta: duckly_ports::GatewayMeta,
+    ) -> Result<Url, duckly_ports::GatewayError> {
+        Ok(Url::parse("http://127.0.0.1:11470/s/1").expect("url"))
+    }
+}
+
+async fn play_bytes(
+    gateway: Option<Arc<dyn duckly_ports::GatewayPort>>,
+) -> Result<crate::Playback, duckly_protocol::ApiError> {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot {
+            providers: vec![stored("stremio:a", 0)],
+            ..StoreSnapshot::default()
+        },
+        ops: Mutex::new(Vec::new()),
+    });
+    let mut builder = Engine::builder()
+        .store(store)
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }))
+        .resolver(Arc::new(BytesResolver));
+    if let Some(gateway) = gateway {
+        builder = builder.gateway(gateway);
+    }
+    let engine = builder.build().await.expect("engine starts");
+    let handle = engine.handle();
+    let video = duckly_model::VideoRef::new(ContentType::movie(), "tt0000001");
+    let mut sub = handle.streams(video.clone());
+    sub.wait_until(|v| matches!(v, View::Streams(s) if !s.items.is_empty()))
+        .await
+        .expect("a stream");
+    let result = handle
+        .prepare_playback(duckly_model::StreamId::new("s1"), video)
+        .await;
+    drop(sub);
+    engine.shutdown().await;
+    result
+}
+
+#[tokio::test]
+async fn bytes_play_through_the_configured_gateway() {
+    let playback = play_bytes(Some(Arc::new(LoopbackGateway)))
+        .await
+        .expect("playable");
+    let crate::Playback::Play(handle) = playback else {
+        panic!("a play handle")
+    };
+    assert!(matches!(
+        handle.target,
+        duckly_protocol::PlayTarget::Gateway { ref url, .. } if url.host_str() == Some("127.0.0.1")
+    ));
+}
+
+#[tokio::test]
+async fn bytes_without_a_gateway_need_one() {
+    let error = play_bytes(None).await.expect_err("no gateway");
+    assert_eq!(
+        error.unsupported,
+        Some(duckly_model::Unsupported::NeedsGateway)
+    );
 }

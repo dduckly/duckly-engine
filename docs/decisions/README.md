@@ -33,3 +33,5 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [029: Manifests are refreshed daily](029-manifests-are-refreshed-daily.md)
 - [030: Per-addon scopes](030-per-addon-scopes.md)
 - [031: Home follows provider changes](031-home-follows-provider-changes.md)
+- [032: Images go through the engine](032-images-through-the-engine.md)
+- [033: The gateway slot is wired](033-the-gateway-slot-is-wired.md)

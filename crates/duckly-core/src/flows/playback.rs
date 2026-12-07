@@ -2,12 +2,15 @@
 
 use std::time::{Duration, Instant};
 
+use duckly_model::Url;
 use duckly_model::{RequestId, StreamId, StreamSource, SubtitleCandidate, Unsupported, VideoRef};
-use duckly_ports::{Progress, ResolveError, Resolved, StoreOp, StreamMemory};
+use duckly_ports::{
+    GatewayError, GatewayMeta, Progress, ResolveError, Resolved, StoreOp, StreamMemory,
+};
 use duckly_protocol::{ApiError, ErrorCode, Event, Level, PlayHandle, PlayTarget, PlayerReport};
 
 use crate::rank::unsupported_of;
-use crate::{Effect, PendingPlay, Playing, QueryData, State};
+use crate::{Effect, PendingPlay, Playing, QueryData, SharedSource, State};
 
 /// Request headers an addon may ask for. Everything else (and hop-by-hop headers) is dropped.
 /// `Authorization` is left out on purpose: it could leak credentials to another host.
@@ -120,45 +123,23 @@ pub(crate) fn resolved(
     };
     match result {
         Ok(Resolved::Direct { url, headers }) => {
-            let start_at = state
-                .progress
-                .get(&pending.video)
-                .filter(|p| !p.watched && p.position_ms > 0)
-                .map(|p| Duration::from_millis(p.position_ms));
-            let handle = PlayHandle {
-                target: PlayTarget::Direct {
-                    url,
-                    headers: allowed_headers(&headers),
-                },
-                subtitles: known_subtitles(state, &pending.video),
-                start_at,
-                title: pending.title,
+            let target = PlayTarget::Direct {
+                url,
+                headers: allowed_headers(&headers),
             };
-            let memory = StreamMemory {
-                video: pending.video.clone(),
-                stream: pending.stream.id.clone(),
-                provider: pending.stream.provider.clone(),
-                binge_group: pending.stream.hints.binge_group.clone(),
-            };
-            state.memory.push(memory.clone());
-            state.playing = Some(Playing {
-                video: pending.video,
-                last_saved: None,
-            });
-            vec![
-                Effect::Emit(Event::PlaybackReady {
-                    request: req,
-                    handle,
-                }),
-                Effect::Persist(StoreOp::RememberStream(memory)),
-            ]
+            ready(state, req, pending, target)
         }
-        // Only bytes: a gateway would have to serve them. This build has none (`NoGateway`).
-        Ok(Resolved::Bytes(_)) => {
-            vec![failed(
+        // Only bytes: the gateway has to serve them. The answer comes as `Msg::Published`.
+        Ok(Resolved::Bytes(source)) => {
+            let meta = GatewayMeta {
+                filename: pending.stream.hints.filename.clone(),
+            };
+            state.resolves.insert(req, pending);
+            vec![Effect::Publish {
                 req,
-                ApiError::unsupported(Unsupported::NeedsGateway),
-            )]
+                source: SharedSource(source),
+                meta,
+            }]
         }
         Err(ResolveError::NoResolver(kind)) => {
             let reason = Unsupported::NeedsResolver { kind };
@@ -170,6 +151,70 @@ pub(crate) fn resolved(
             vec![failed(req, error)]
         }
     }
+}
+
+pub(crate) fn published(
+    state: &mut State,
+    req: RequestId,
+    result: Result<Url, GatewayError>,
+) -> Vec<Effect> {
+    let Some(pending) = state.resolves.remove(&req) else {
+        return Vec::new();
+    };
+    match result {
+        Ok(url) => {
+            let target = PlayTarget::Gateway {
+                url,
+                session: req.to_string(),
+            };
+            ready(state, req, pending, target)
+        }
+        // `NoGateway` answers this: the build has no gateway.
+        Err(GatewayError::Unavailable) => {
+            vec![failed(
+                req,
+                ApiError::unsupported(Unsupported::NeedsGateway),
+            )]
+        }
+    }
+}
+
+/// Playback can start: hand out the target, remember the stream, track progress.
+fn ready(
+    state: &mut State,
+    req: RequestId,
+    pending: PendingPlay,
+    target: PlayTarget,
+) -> Vec<Effect> {
+    let start_at = state
+        .progress
+        .get(&pending.video)
+        .filter(|p| !p.watched && p.position_ms > 0)
+        .map(|p| Duration::from_millis(p.position_ms));
+    let handle = PlayHandle {
+        target,
+        subtitles: known_subtitles(state, &pending.video),
+        start_at,
+        title: pending.title,
+    };
+    let memory = StreamMemory {
+        video: pending.video.clone(),
+        stream: pending.stream.id.clone(),
+        provider: pending.stream.provider.clone(),
+        binge_group: pending.stream.hints.binge_group.clone(),
+    };
+    state.memory.push(memory.clone());
+    state.playing = Some(Playing {
+        video: pending.video,
+        last_saved: None,
+    });
+    vec![
+        Effect::Emit(Event::PlaybackReady {
+            request: req,
+            handle,
+        }),
+        Effect::Persist(StoreOp::RememberStream(memory)),
+    ]
 }
 
 fn save(state: &mut State, video: &VideoRef, now: Instant) -> Vec<Effect> {

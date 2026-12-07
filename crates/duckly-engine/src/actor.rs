@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use duckly_core::{Effect, Msg, Rankers, State, TimerId, update, view_with};
 use duckly_model::{FailureKind, Phase, ProviderId, QueryId, RequestId};
 use duckly_ports::{
-    Provider, ProviderError, ProviderFactory, RequestCtx, ResolveCtx, ResolveError, Resolver,
-    StoreOp, TraceSink,
+    GatewayPort, Provider, ProviderError, ProviderFactory, RequestCtx, ResolveCtx, ResolveError,
+    Resolver, StoreOp, TraceSink,
 };
 use duckly_protocol::{Event, Level, View};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -37,6 +37,7 @@ pub(crate) struct Actor {
     pub providers: HashMap<ProviderId, Arc<dyn Provider>>,
     pub factory: Arc<dyn ProviderFactory>,
     pub resolvers: Vec<Arc<dyn Resolver>>,
+    pub gateway: Arc<dyn GatewayPort>,
     pub cache: CacheConfig,
     pub trace: Arc<RingTrace>,
     pub tasks: HashMap<RequestId, AbortHandle>,
@@ -182,6 +183,15 @@ impl Actor {
                         None => Err(ResolveError::NoResolver(source.label().to_string())),
                     };
                     let _ = tx.send(Msg::Resolved { req, result });
+                });
+                self.tasks.insert(req, task.abort_handle());
+            }
+            Effect::Publish { req, source, meta } => {
+                let tx = self.internal.clone();
+                let gateway = self.gateway.clone();
+                let task = tokio::spawn(async move {
+                    let result = gateway.publish(source.0, meta).await;
+                    let _ = tx.send(Msg::Published { req, result });
                 });
                 self.tasks.insert(req, task.abort_handle());
             }

@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 pub use duckly_core::Config;
 pub use duckly_engine::{
-    BuildError, CacheConfig, Engine, EngineBuilder, EngineClosed, EngineHandle, Playback,
-    Subscription,
+    BuildError, CacheConfig, Engine, EngineBuilder, EngineClosed, EngineHandle, ImageConfig,
+    Playback, Subscription,
 };
 pub use duckly_model as model;
+pub use duckly_ports::Bytes;
 pub use duckly_protocol as protocol;
 
 use duckly_net::{DirectUrlResolver, NetConfig, ReqwestTransport};
@@ -68,7 +69,8 @@ pub async fn start(options: Options) -> Result<Engine, StartError> {
     };
     Engine::builder()
         .store(store)
-        .factory(Arc::new(StremioFactory::new(transport)))
+        .factory(Arc::new(StremioFactory::new(transport.clone())))
+        .transport(transport)
         .resolver(Arc::new(DirectUrlResolver))
         .gateway(Arc::new(NoGateway))
         .config(options.config)

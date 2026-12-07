@@ -9,6 +9,7 @@
 //!   addon scope <provider-id> all|catalog,meta,stream,subtitles
 //!   addon hash <provider-id> on|off
 //!   home
+//!   image <url>
 //!   search <text...>
 //!   meta <movie|series> <id>
 //!   streams <movie|series> <video-id>
@@ -35,6 +36,7 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
                                      which requests it may receive
   addon hash <provider-id> on|off    may it receive the video file hash
   home                               the first items of every feed
+  image <url>                        fetch an image the way the app does (size check)
   search <text...>                   search every addon
   meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
   streams <movie|series> <video-id>  ranked streams, e.g. `streams series tt0000002:1:1`
@@ -159,6 +161,20 @@ fn parse_scopes(text: &str) -> Result<Option<Vec<ResourceKind>>, Box<dyn Error>>
         });
     }
     Ok(Some(out))
+}
+
+async fn image(h: &EngineHandle, url: &str) -> Res {
+    let url = duckly::model::Url::parse(url)?;
+    let bytes = h.fetch_image(&url).await?;
+    let kind = match bytes.get(..4) {
+        Some([0x89, b'P', b'N', b'G']) => "png",
+        Some([0xff, 0xd8, ..]) => "jpeg",
+        Some([b'R', b'I', b'F', b'F']) => "webp",
+        Some([b'G', b'I', b'F', _]) => "gif",
+        _ => "other",
+    };
+    println!("image: {} bytes ({kind})", bytes.len());
+    Ok(())
 }
 
 async fn home(h: &EngineHandle) -> Res {
@@ -396,6 +412,7 @@ async fn run() -> Res {
             h.dispatch(cmd).await.map_err(Into::into)
         }
         ["home"] => home(&h).await,
+        ["image", url] => image(&h, url).await,
         ["addon", "list"] => addon_list(&h).await,
         ["addon", "remove", id] => h
             .dispatch(Command::RemoveAddon(ProviderId::new(*id)))

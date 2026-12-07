@@ -1,0 +1,6 @@
+# 033: The gateway slot is wired
+
+- **Status:** accepted
+- **Context:** Spec 10.2: `Resolved::Bytes` goes to the configured `GatewayPort`; only `NoGateway` gives `Unsupported(NeedsGateway)`. The core used to answer `NeedsGateway` for every `Bytes` result, so an injected gateway would never be called.
+- **Decision:** On `Resolved::Bytes` the core keeps the pending playback and emits `Effect::Publish { req, source, meta }` (`meta.filename` from the stream hints). The engine calls `gateway.publish` and answers `Msg::Published`. `Ok(url)` becomes `PlayTarget::Gateway { url, session }` (session = the request id) through the same path as direct playback (subtitles, resume position, stream memory). `GatewayError::Unavailable`, which `NoGateway` returns, becomes `Unsupported(NeedsGateway)`. The byte source travels inside the effect as `SharedSource` (compared by identity, printed by length) so `Effect` stays comparable in tests.
+- **Consequences:** A gateway can now be plugged in at the composition root without touching core or engine. This build still ships only `NoGateway` and no resolver that produces bytes, so behaviour for users is unchanged. A real gateway (a loopback HTTP server with range requests) is outside this build's scope (spec section 1) and would be a separate crate after a spec change.
