@@ -1,0 +1,23 @@
+[package]
+name = "duckly-torrent"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.2"
+duckly-model = { path = "../duckly-model" }
+duckly-ports = { path = "../duckly-ports" }
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["io-util", "sync", "time"] }
+url = "2"
+
+[dev-dependencies]
+duckly-gateway = { path = "../duckly-gateway" }
+duckly-net = { path = "../duckly-net" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true

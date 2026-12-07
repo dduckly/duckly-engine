@@ -649,6 +649,7 @@ fn unsupported_streams_are_kept_but_hidden() {
     let fx = h.send(Command::PreparePlayback {
         stream: StreamId::new("t"),
         video: video(),
+        keep: false,
     });
     assert!(matches!(
         fx.first(),
@@ -688,6 +689,7 @@ fn bytes_without_gateway_needs_gateway() {
     let fx = h.send(Command::PreparePlayback {
         stream: StreamId::new("d"),
         video: video(),
+        keep: false,
     });
     let Some(Effect::Resolve { req, headers, .. }) = fx.first().cloned() else {
         panic!()
@@ -729,6 +731,7 @@ fn bytes_through_a_gateway_play_from_its_url() {
     let fx = h.send(Command::PreparePlayback {
         stream: StreamId::new("z"),
         video: video(),
+        keep: false,
     });
     let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
         panic!("resolve")
@@ -742,10 +745,10 @@ fn bytes_through_a_gateway_play_from_its_url() {
     };
     assert_eq!(meta.filename.as_deref(), Some("film.mkv"));
 
-    let local = url("http://127.0.0.1:11470/s/1/film.mkv");
+    let local = url("http://127.0.0.1:11470/s/secret/film.mkv");
     let fx = h.msg(Msg::Published {
         req,
-        result: Ok(local.clone()),
+        result: Ok(published(&local, "g1")),
     });
     let Some(Effect::Emit(Event::PlaybackReady { handle, .. })) = fx.first() else {
         panic!("ready: {fx:?}")
@@ -754,7 +757,7 @@ fn bytes_through_a_gateway_play_from_its_url() {
         handle.target,
         PlayTarget::Gateway {
             url: local,
-            session: req.to_string()
+            session: "g1".to_string()
         }
     );
     assert!(
@@ -768,6 +771,106 @@ fn bytes_through_a_gateway_play_from_its_url() {
         result: Err(duckly_ports::GatewayError::Unavailable),
     });
     assert!(late.is_empty());
+
+    // The player finishes: the session is closed, once.
+    let fx = h.send(Command::PlayerReport(PlayerReport::Ended));
+    assert!(fx.contains(&Effect::Unpublish("g1".to_string())));
+    let fx = h.send(Command::PlayerReport(PlayerReport::Ended));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Unpublish(_))));
+}
+
+fn published(url: &Url, session: &str) -> duckly_ports::Published {
+    duckly_ports::Published {
+        url: url.clone(),
+        session: session.to_string(),
+    }
+}
+
+/// Prepares stream `z` (bytes only) and lets the gateway publish it as `session`.
+fn play_through_gateway(h: &mut Harness, session: &str) -> Vec<Effect> {
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("z"),
+        video: video(),
+        keep: false,
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!("resolve")
+    };
+    h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
+    });
+    let local = url("http://127.0.0.1:11470/s/secret/film.mkv");
+    h.msg(Msg::Published {
+        req,
+        result: Ok(published(&local, session)),
+    })
+}
+
+fn bytes_stream(h: &mut Harness) {
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let source = StreamSource::Url {
+        url: url("https://v.example.invalid/archive"),
+    };
+    h.respond(
+        req_for(&fx, "a"),
+        streams_answer(vec![candidate("a", "z", source, "1080p")]),
+    );
+}
+
+#[test]
+fn a_new_playback_or_a_player_error_closes_the_previous_session() {
+    let mut h = Harness::new().with(full("a"));
+    bytes_stream(&mut h);
+    play_through_gateway(&mut h, "g1");
+    let fx = play_through_gateway(&mut h, "g2");
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Emit(Event::PlaybackReady { .. })))
+    );
+    assert!(
+        fx.contains(&Effect::Unpublish("g1".to_string())),
+        "replaced"
+    );
+    assert!(!fx.contains(&Effect::Unpublish("g2".to_string())));
+
+    let fx = h.send(Command::PlayerReport(PlayerReport::Error(
+        "decoder".to_string(),
+    )));
+    assert!(fx.contains(&Effect::Unpublish("g2".to_string())));
+}
+
+#[test]
+fn a_late_publish_is_closed_and_a_failing_gateway_is_reported() {
+    let mut h = Harness::new().with(full("a"));
+    bytes_stream(&mut h);
+    let fx = h.msg(Msg::Published {
+        req: duckly_model::RequestId(999),
+        result: Ok(published(&url("http://127.0.0.1:1/s/x/f"), "orphan")),
+    });
+    assert_eq!(fx, vec![Effect::Unpublish("orphan".to_string())]);
+
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("z"),
+        video: video(),
+        keep: false,
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!("resolve")
+    };
+    h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
+    });
+    let fx = h.msg(Msg::Published {
+        req,
+        result: Err(duckly_ports::GatewayError::Failed("no port".to_string())),
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::PlaybackFailed { error, .. }))
+            if error.code == duckly_protocol::ErrorCode::ProviderFailed && error.retryable
+    ));
 }
 
 #[test]
@@ -777,6 +880,7 @@ fn direct_playback_then_progress_and_watched() {
     let fx = h.send(Command::PreparePlayback {
         stream: StreamId::new("d"),
         video: video(),
+        keep: false,
     });
     let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
         panic!()
@@ -1214,4 +1318,148 @@ fn a_home_opened_before_startup_load_gets_the_saved_providers() {
     }));
     assert_eq!(fetches(&fx).len(), 1);
     assert_eq!(home_providers(&h), vec!["a"]);
+}
+
+// ---- source kinds made playable by resolvers ----------------------------------------
+
+#[test]
+fn torrent_streams_are_playable_only_with_a_torrent_resolver() {
+    let torrent = || StreamSource::Torrent {
+        info_hash: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        file_idx: Some(1),
+        sources: Vec::new(),
+    };
+    let listed = |h: &mut Harness| {
+        let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+        h.respond(
+            req_for(&fx, "a"),
+            streams_answer(vec![candidate("a", "t", torrent(), "1080p")]),
+        );
+        let View::Streams(v) = h.view(1) else {
+            panic!()
+        };
+        (v.items.len(), v.unsupported.len())
+    };
+
+    let mut without = Harness::new().with(full("a"));
+    assert_eq!(listed(&mut without), (0, 1), "hidden as unsupported");
+    let fx = without.send(Command::PreparePlayback {
+        stream: StreamId::new("t"),
+        video: video(),
+        keep: false,
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::PlaybackFailed { error, .. }))
+            if matches!(&error.unsupported, Some(Unsupported::NeedsResolver { kind }) if kind == "torrent")
+    ));
+
+    let mut with = Harness::new().with(full("a"));
+    with.state.cfg.resolvable.insert("torrent".to_string());
+    assert_eq!(listed(&mut with), (1, 0), "listed and ranked");
+    let fx = with.send(Command::PreparePlayback {
+        stream: StreamId::new("t"),
+        video: video(),
+        keep: false,
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Resolve {
+            source: StreamSource::Torrent { .. },
+            ..
+        })
+    ));
+}
+
+struct NamedBytes;
+
+#[async_trait::async_trait]
+impl ByteSource for NamedBytes {
+    fn len(&self) -> Option<u64> {
+        Some(1)
+    }
+    fn filename(&self) -> Option<String> {
+        Some("Pack/E01.mkv".to_string())
+    }
+    async fn read_at(&self, _: u64, _: usize) -> std::io::Result<bytes::Bytes> {
+        Ok(bytes::Bytes::new())
+    }
+}
+
+#[test]
+fn the_sources_own_file_name_beats_the_addon_hint() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let source = StreamSource::Url {
+        url: url("https://v.example.invalid/archive"),
+    };
+    let mut c = candidate("a", "z", source, "1080p");
+    c.hints.filename = Some("hint.avi".to_string());
+    h.respond(req_for(&fx, "a"), streams_answer(vec![c]));
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("z"),
+        video: video(),
+        keep: false,
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!("resolve")
+    };
+    let fx = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(NamedBytes))),
+    });
+    let Some(Effect::Publish { meta, .. }) = fx.first() else {
+        panic!("publish")
+    };
+    assert_eq!(meta.filename.as_deref(), Some("Pack/E01.mkv"));
+}
+
+#[test]
+fn keep_reaches_the_resolver_only_for_downloads() {
+    let torrent = StreamSource::Torrent {
+        info_hash: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        file_idx: None,
+        sources: Vec::new(),
+    };
+    let direct = StreamSource::Url {
+        url: url("https://v.example.invalid/1.mp4"),
+    };
+    let mut h = Harness::new().with(full("a"));
+    h.state.cfg.resolvable.insert("torrent".to_string());
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    h.respond(
+        req_for(&fx, "a"),
+        streams_answer(vec![
+            candidate("a", "t", torrent, "1080p"),
+            candidate("a", "d", direct, "1080p"),
+        ]),
+    );
+    let View::Streams(v) = h.view(1) else {
+        panic!()
+    };
+    let can_keep = |id: &str| {
+        v.items
+            .iter()
+            .find(|r| r.stream.id.as_str() == id)
+            .map(|r| r.can_keep)
+    };
+    assert_eq!(can_keep("t"), Some(true));
+    assert_eq!(can_keep("d"), Some(false));
+
+    let keep_of = |h: &mut Harness, id: &str| {
+        let fx = h.send(Command::PreparePlayback {
+            stream: StreamId::new(id),
+            video: video(),
+            keep: true,
+        });
+        match fx.first() {
+            Some(Effect::Resolve { keep, .. }) => *keep,
+            other => panic!("resolve expected: {other:?}"),
+        }
+    };
+    assert!(keep_of(&mut h, "t"));
+    assert!(
+        !keep_of(&mut h, "d"),
+        "a direct URL is not downloaded, so there is nothing to keep"
+    );
 }

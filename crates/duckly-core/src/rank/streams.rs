@@ -71,6 +71,23 @@ impl Scorer for SizeScorer {
     }
 }
 
+/// Torrents only: a stream nobody shares cannot play, a few seeders play slowly.
+struct SeedersScorer;
+impl Scorer for SeedersScorer {
+    fn score(&self, s: &StreamCandidate, _: &RankCtx<'_>) -> Option<ScoreReason> {
+        if !matches!(s.source, StreamSource::Torrent { .. }) {
+            return None;
+        }
+        match s.attrs.seeders? {
+            0 => reason("no seeders", -100),
+            n @ 1..=4 => reason(format!("few seeders ({n})"), -30),
+            5..=49 => None,
+            n @ 50..=499 => reason(format!("well seeded ({n})"), 10),
+            n => reason(format!("very well seeded ({n})"), 15),
+        }
+    }
+}
+
 struct AudioScorer;
 impl Scorer for AudioScorer {
     fn score(&self, s: &StreamCandidate, ctx: &RankCtx<'_>) -> Option<ScoreReason> {
@@ -124,6 +141,7 @@ pub fn default_scorers() -> Vec<Box<dyn Scorer>> {
         Box::new(ResolutionScorer),
         Box::new(CodecScorer),
         Box::new(SizeScorer),
+        Box::new(SeedersScorer),
         Box::new(AudioScorer),
         Box::new(ContinuityScorer),
         Box::new(MemoryScorer),
@@ -189,8 +207,12 @@ pub fn rank_streams(
                 });
             }
             let score = reasons.iter().map(|r| r.points).sum();
+            let unsupported = unsupported_of(&stream.source, &cfg.resolvable);
+            let can_keep =
+                unsupported.is_none() && matches!(stream.source, StreamSource::Torrent { .. });
             RankedStream {
-                unsupported: unsupported_of(&stream.source),
+                unsupported,
+                can_keep,
                 stream,
                 score,
                 reasons,
@@ -310,5 +332,38 @@ mod tests {
         let (items, _) = rank(&list, &cfg);
         let order: Vec<&str> = items.iter().map(|r| r.stream.id.as_str()).collect();
         assert_eq!(order, ["small", "big"]);
+    }
+
+    #[test]
+    fn torrents_without_seeders_sink_and_well_seeded_ones_rise() {
+        let mut cfg = Config::default();
+        cfg.resolvable.insert("torrent".to_string());
+        let list = [
+            stream("b", "dead", "hash-dead", "1080p 👤 0"),
+            stream("b", "busy", "hash-busy", "720p 👤 300"),
+            stream("b", "web", "https://x.invalid/1", "720p 👤 300"),
+        ];
+        let (items, unsupported) = rank(&list, &cfg);
+        assert!(unsupported.is_empty());
+        let order: Vec<&str> = items.iter().map(|r| r.stream.id.as_str()).collect();
+        assert_eq!(order, ["busy", "web", "dead"]);
+        let labels = |id: &str| {
+            items
+                .iter()
+                .find(|r| r.stream.id.as_str() == id)
+                .map(|r| {
+                    r.reasons
+                        .iter()
+                        .map(|x| x.label.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        assert!(labels("dead").contains(&"no seeders".to_string()));
+        assert!(labels("busy").contains(&"well seeded (300)".to_string()));
+        assert!(
+            !labels("web").iter().any(|l| l.contains("seed")),
+            "only torrents"
+        );
     }
 }

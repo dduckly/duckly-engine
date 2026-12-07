@@ -146,6 +146,9 @@ pub struct StreamAttrs {
     pub size_bytes: Option<u64>,
     /// Audio languages, if found.
     pub audio_langs: Vec<LangTag>,
+    /// Peers sharing the whole file (torrents), if the provider said so.
+    #[serde(default)]
+    pub seeders: Option<u32>,
     /// Fraction of attributes found, from 0.0 to 1.0.
     pub confidence: f32,
 }

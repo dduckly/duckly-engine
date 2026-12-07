@@ -231,6 +231,8 @@ pub struct Playing {
     pub video: VideoRef,
     /// When progress was last saved.
     pub last_saved: Option<Instant>,
+    /// Gateway session serving this playback, closed when it ends.
+    pub gateway: Option<String>,
 }
 
 /// The whole state of the core.

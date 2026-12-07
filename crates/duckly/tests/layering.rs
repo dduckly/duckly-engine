@@ -76,6 +76,34 @@ const RULES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "duckly-gateway",
+        include_str!("../../duckly-gateway/Cargo.toml"),
+        // Own small HTTP/1.1 server on tokio + httparse: decision 034.
+        &[
+            "duckly-ports",
+            "duckly-model",
+            "async-trait",
+            "bytes",
+            "getrandom",
+            "httparse",
+            "tokio",
+        ],
+    ),
+    (
+        "duckly-torrent",
+        include_str!("../../duckly-torrent/Cargo.toml"),
+        // The only crate that may use a BitTorrent library: decision 034.
+        &[
+            "duckly-ports",
+            "duckly-model",
+            "async-trait",
+            "bytes",
+            "tokio",
+            "url",
+            "librqbit",
+        ],
+    ),
+    (
         "duckly-store",
         include_str!("../../duckly-store/Cargo.toml"),
         // serde_json: decision 020.
@@ -168,4 +196,27 @@ fn the_parser_reads_sections() {
     let manifest = "[package]\nname = \"x\"\n[dependencies]\na = \"1\"\n# c\nb = { path = \"b\" }\n[dev-dependencies]\nd = \"1\"\n";
     assert_eq!(deps(manifest, false), ["a", "b"]);
     assert_eq!(deps(manifest, true), ["d"]);
+}
+
+#[test]
+fn only_duckly_torrent_may_use_a_bittorrent_library() {
+    let facade = include_str!("../Cargo.toml");
+    let all = RULES
+        .iter()
+        .map(|(k, m, _)| (*k, *m))
+        .chain([("duckly", facade)]);
+    for (krate, manifest) in all {
+        if krate == "duckly-torrent" {
+            continue;
+        }
+        for dep in deps(manifest, false)
+            .into_iter()
+            .chain(deps(manifest, true))
+        {
+            assert!(
+                !dep.contains("rqbit") && !dep.contains("torrent") || dep == "duckly-torrent",
+                "{krate} depends on {dep}; only duckly-torrent may use a BitTorrent library"
+            );
+        }
+    }
 }

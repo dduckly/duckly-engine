@@ -168,6 +168,8 @@ pub enum Purpose {
     Stream,
     /// A subtitle file or an image.
     Media,
+    /// A BitTorrent tracker announced by an addon (`udp`, `http` or `https`).
+    Tracker,
 }
 
 /// Where and why a URL is checked.

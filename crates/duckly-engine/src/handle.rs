@@ -310,8 +310,23 @@ impl EngineHandle {
         stream: StreamId,
         video: VideoRef,
     ) -> Result<Playback, ApiError> {
+        self.prepare_playback_with(stream, video, false).await
+    }
+
+    /// Like `prepare_playback`; with `keep` the downloaded file stays after watching
+    /// (only for streams with `RankedStream::can_keep`, ignored for the others).
+    pub async fn prepare_playback_with(
+        &self,
+        stream: StreamId,
+        video: VideoRef,
+        keep: bool,
+    ) -> Result<Playback, ApiError> {
         self.ask(
-            Command::PreparePlayback { stream, video },
+            Command::PreparePlayback {
+                stream,
+                video,
+                keep,
+            },
             |event| match event {
                 Event::PlaybackReady { handle, .. } => Some(Ok(Playback::Play(handle.clone()))),
                 Event::OpenExternal(url) => Some(Ok(Playback::External(url.clone()))),

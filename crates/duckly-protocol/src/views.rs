@@ -172,6 +172,9 @@ pub struct RankedStream {
     pub also_from: Vec<ProviderId>,
     /// Set when this build cannot play it.
     pub unsupported: Option<Unsupported>,
+    /// Playing it downloads a file (a torrent), so the user may choose to keep it.
+    #[serde(default)]
+    pub can_keep: bool,
 }
 
 /// Ranked streams for one video.

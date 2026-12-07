@@ -35,3 +35,8 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [031: Home follows provider changes](031-home-follows-provider-changes.md)
 - [032: Images go through the engine](032-images-through-the-engine.md)
 - [033: The gateway slot is wired](033-the-gateway-slot-is-wired.md)
+- [034: Torrent streaming and a loopback gateway are in scope](034-torrent-streaming-and-a-loopback-gateway.md)
+- [035: Gateway sessions are closed by the core](035-gateway-sessions-are-closed.md)
+- [036: Resolvers declare what they play; trackers are vetted](036-resolvers-declare-what-they-play.md)
+- [037: Seeders in ranking; the keep choice travels with the playback](037-seeders-and-the-keep-choice.md)
+- [038: The librqbit adapter](038-librqbit-adapter.md)

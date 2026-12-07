@@ -8,12 +8,22 @@ publish.workspace = true
 [dependencies]
 duckly-core = { path = "../duckly-core" }
 duckly-engine = { path = "../duckly-engine" }
+duckly-gateway = { path = "../duckly-gateway" }
 duckly-model = { path = "../duckly-model" }
 duckly-net = { path = "../duckly-net" }
 duckly-ports = { path = "../duckly-ports" }
 duckly-protocol = { path = "../duckly-protocol" }
 duckly-store = { path = "../duckly-store" }
 duckly-stremio = { path = "../duckly-stremio" }
+duckly-torrent = { path = "../duckly-torrent", optional = true }
+
+[features]
+default = ["torrent"]
+# Torrent streams through librqbit (decision 034). Without it, torrents stay unsupported.
+torrent = ["dep:duckly-torrent"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

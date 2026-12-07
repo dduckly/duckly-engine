@@ -11,8 +11,8 @@ pub use bytes::Bytes;
 pub use errors::{ProviderError, TransportError};
 pub use factory::{ProviderFactory, TraceEvent, TraceSink};
 pub use playback::{
-    ByteSource, GatewayError, GatewayMeta, GatewayPort, NoGateway, ResolveCtx, ResolveError,
-    Resolved, Resolver,
+    ByteSource, GatewayError, GatewayMeta, GatewayPort, NoGateway, Published, ResolveCtx,
+    ResolveError, Resolved, Resolver,
 };
 pub use provider::{Provider, ProviderRequest, ProviderResponse, RequestCtx};
 pub use store::{

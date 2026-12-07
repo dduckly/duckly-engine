@@ -1,0 +1,6 @@
+# 035: Gateway sessions are closed by the core
+
+- **Status:** accepted (amends `GatewayPort` from spec section 10)
+- **Context:** A published source keeps resources (a torrent stays active while it is served). Waiting only for the idle timeout keeps them for 10 minutes after the player stopped.
+- **Decision:** `GatewayPort::publish` returns `Published { url, session }`, and `GatewayPort::close(session)` stops serving it (unknown sessions are ignored; `NoGateway` does nothing). `GatewayError::Failed(String)` covers a gateway that exists but cannot serve; the core reports it as a retryable `ProviderFailed`, while `Unavailable` stays `Unsupported(NeedsGateway)`. The core keeps the session of the current playback in `Playing.gateway` and emits `Effect::Unpublish(session)` when the player reports `Ended` or `Error`, when another playback replaces it, and when a publish answer arrives for a playback nobody waits for. `PlayTarget::Gateway.session` is the gateway's session id (`gw-N`, not secret); the secret token is only in the URL, and `Published`'s `Debug` hides it.
+- **Consequences:** The idle timeout is a safety net, not the normal path. Front ends must report `Ended` (or `Error`) to free a session early; the CLI simply keeps serving until Enter is pressed and the process ends.

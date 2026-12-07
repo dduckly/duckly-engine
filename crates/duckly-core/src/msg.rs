@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use duckly_ports::{
     ByteSource, GatewayError, GatewayMeta, ProviderError, ProviderRequest, ProviderResponse,
-    ResolveError, Resolved, StoreOp, StoreSnapshot, StoredProvider,
+    Published, ResolveError, Resolved, StoreOp, StoreSnapshot, StoredProvider,
 };
 use duckly_protocol::{Command, Event};
 
@@ -57,8 +57,8 @@ pub enum Msg {
     Published {
         /// Which playback.
         req: RequestId,
-        /// Loopback URL the player can open.
-        result: Result<Url, GatewayError>,
+        /// Loopback URL and session, or why there is none.
+        result: Result<Published, GatewayError>,
     },
     /// Saved data, loaded once at startup.
     Loaded(StoreSnapshot),
@@ -125,6 +125,8 @@ pub enum Effect {
         source: StreamSource,
         /// Headers allowed by the header allowlist.
         headers: Vec<(String, String)>,
+        /// Keep the downloaded file after watching.
+        keep: bool,
     },
     /// Publish bytes through the gateway so a player can open them.
     Publish {
@@ -135,6 +137,8 @@ pub enum Effect {
         /// File name and such, for the content type.
         meta: GatewayMeta,
     },
+    /// Stop serving a gateway session.
+    Unpublish(String),
     /// Write to the store.
     Persist(StoreOp),
     /// Tell clients something.

@@ -13,7 +13,7 @@
 //!   search <text...>
 //!   meta <movie|series> <id>
 //!   streams <movie|series> <video-id>
-//!   play <movie|series> <video-id> [n]
+//!   play <movie|series> <video-id> [n] [--keep]
 //! ```
 
 use std::error::Error;
@@ -40,7 +40,9 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   search <text...>                   search every addon
   meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
   streams <movie|series> <video-id>  ranked streams, e.g. `streams series tt0000002:1:1`
-  play <movie|series> <video-id> [n] prepare stream n (default 1) for a player";
+  play <movie|series> <video-id> [n] [--keep]
+                                     prepare stream n (default 1) for a player;
+                                     --keep: keep a downloaded (torrent) file";
 
 type Res = Result<(), Box<dyn Error>>;
 
@@ -319,7 +321,7 @@ async fn streams(h: &EngineHandle, video: VideoRef) -> Res {
     Ok(())
 }
 
-async fn play(h: &EngineHandle, video: VideoRef, n: usize) -> Res {
+async fn play(h: &EngineHandle, video: VideoRef, n: usize, keep: bool) -> Res {
     let Some((sub, view)) = ranked_streams(h, video.clone()).await else {
         return Ok(());
     };
@@ -329,17 +331,36 @@ async fn play(h: &EngineHandle, video: VideoRef, n: usize) -> Res {
     let Some(choice) = v.items.get(n.saturating_sub(1)) else {
         return Err(format!("there is no stream {n} ({} playable)", v.items.len()).into());
     };
-    match h.prepare_playback(choice.stream.id.clone(), video).await? {
+    if keep && !choice.can_keep {
+        println!("note: this stream is not downloaded, so --keep does nothing");
+    }
+    match h
+        .prepare_playback_with(choice.stream.id.clone(), video, keep)
+        .await?
+    {
         Playback::Play(handle) => {
             println!("{}", handle.title);
-            if let duckly::protocol::PlayTarget::Direct { url, headers } = &handle.target {
-                println!("open in a player: {url}");
-                for (k, val) in headers {
-                    println!("  header {k}: {val}");
-                }
-            }
             if let Some(at) = handle.start_at {
                 println!("resume at {} s", at.as_secs());
+            }
+            match &handle.target {
+                duckly::protocol::PlayTarget::Direct { url, headers } => {
+                    println!("open in a player: {url}");
+                    for (k, val) in headers {
+                        println!("  header {k}: {val}");
+                    }
+                }
+                duckly::protocol::PlayTarget::Gateway { url, .. } => {
+                    // The gateway lives in this process: keep it alive while the player reads.
+                    println!("open in a player: {url}");
+                    println!("serving it from here; press Enter to stop");
+                    let _ = tokio::task::spawn_blocking(|| {
+                        let mut line = String::new();
+                        std::io::stdin().read_line(&mut line)
+                    })
+                    .await;
+                }
+                _ => println!("this build cannot open that playback target"),
             }
         }
         Playback::External(url) => println!("open in the browser: {url}"),
@@ -381,7 +402,8 @@ async fn run() -> Res {
     }
     let yes = args.iter().any(|a| a == "--yes");
     let local = args.iter().any(|a| a == "--local");
-    args.retain(|a| a != "--yes" && a != "--local");
+    let keep = args.iter().any(|a| a == "--keep");
+    args.retain(|a| a != "--yes" && a != "--local" && a != "--keep");
 
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words.is_empty() || words == ["help"] || words == ["--help"] {
@@ -421,10 +443,10 @@ async fn run() -> Res {
         ["search", ..] => search(&h, &args.get(1..).unwrap_or_default().join(" ")).await,
         ["meta", _, id] => meta(&h, MediaRef::new(content_type(args.get(1))?, *id)).await,
         ["streams", _, id] => streams(&h, VideoRef::new(content_type(args.get(1))?, *id)).await,
-        ["play", _, id] => play(&h, VideoRef::new(content_type(args.get(1))?, *id), 1).await,
+        ["play", _, id] => play(&h, VideoRef::new(content_type(args.get(1))?, *id), 1, keep).await,
         ["play", _, id, n] => {
             let n: usize = n.parse().map_err(|_| USAGE)?;
-            play(&h, VideoRef::new(content_type(args.get(1))?, *id), n).await
+            play(&h, VideoRef::new(content_type(args.get(1))?, *id), n, keep).await
         }
         _ => Err(USAGE.into()),
     };

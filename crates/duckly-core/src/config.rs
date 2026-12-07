@@ -1,5 +1,6 @@
 //! Tunable numbers and user preferences. Defaults follow spec section 7.7.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use duckly_model::{Codec, LangTag};
@@ -67,6 +68,9 @@ pub struct Config {
     pub max_size: Option<u64>,
     /// Keep streams this build cannot play out of the main list.
     pub hide_unsupported: bool,
+    /// Source kinds (`StreamSource::label()`) a registered resolver can play besides plain
+    /// URLs, e.g. `"torrent"`. Filled by the engine from its resolvers.
+    pub resolvable: BTreeSet<String>,
     /// How often manifests are fetched again.
     pub refresh_every: Duration,
 }
@@ -89,6 +93,7 @@ impl Default for Config {
             preferred_codec: None,
             max_size: None,
             hide_unsupported: true,
+            resolvable: BTreeSet::new(),
             refresh_every: Duration::from_secs(24 * 60 * 60),
         }
     }

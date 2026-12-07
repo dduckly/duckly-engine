@@ -56,10 +56,16 @@ impl Provider for FakeProvider {
 
     async fn fetch(&self, req: ProviderRequest, _ctx: &RequestCtx) -> Answer {
         self.counters.started.fetch_add(1, Ordering::SeqCst);
-        if let ProviderRequest::Streams(_) = req {
-            return Ok(Parsed::clean(ProviderResponse::Streams(vec![
-                stream_candidate(&self.descriptor.id),
-            ])));
+        if let ProviderRequest::Streams(video) = req {
+            let mut candidate = stream_candidate(&self.descriptor.id);
+            if video.id == "tt-torrent" {
+                candidate.source = duckly_model::StreamSource::Torrent {
+                    info_hash: "0123456789abcdef0123456789abcdef01234567".to_string(),
+                    file_idx: None,
+                    sources: Vec::new(),
+                };
+            }
+            return Ok(Parsed::clean(ProviderResponse::Streams(vec![candidate])));
         }
         match self.mode {
             Mode::Hang => {
@@ -555,7 +561,11 @@ impl duckly_ports::Resolver for BytesResolver {
     }
 }
 
-struct LoopbackGateway;
+/// Publishes everything as session `g1` and records which sessions were closed.
+#[derive(Default)]
+struct LoopbackGateway {
+    closed: Mutex<Vec<String>>,
+}
 
 #[async_trait]
 impl duckly_ports::GatewayPort for LoopbackGateway {
@@ -563,13 +573,28 @@ impl duckly_ports::GatewayPort for LoopbackGateway {
         &self,
         _src: Arc<dyn duckly_ports::ByteSource>,
         _meta: duckly_ports::GatewayMeta,
-    ) -> Result<Url, duckly_ports::GatewayError> {
-        Ok(Url::parse("http://127.0.0.1:11470/s/1").expect("url"))
+    ) -> Result<duckly_ports::Published, duckly_ports::GatewayError> {
+        Ok(duckly_ports::Published {
+            url: Url::parse("http://127.0.0.1:11470/s/1").expect("url"),
+            session: "g1".to_string(),
+        })
+    }
+
+    async fn close(&self, session: &str) {
+        self.closed.lock().expect("lock").push(session.to_string());
     }
 }
 
 async fn play_bytes(
     gateway: Option<Arc<dyn duckly_ports::GatewayPort>>,
+) -> Result<crate::Playback, duckly_protocol::ApiError> {
+    play_bytes_and(gateway, false).await
+}
+
+/// Prepares a bytes-only stream; with `end` the player then reports the end.
+async fn play_bytes_and(
+    gateway: Option<Arc<dyn duckly_ports::GatewayPort>>,
+    end: bool,
 ) -> Result<crate::Playback, duckly_protocol::ApiError> {
     let store = Arc::new(FakeStore {
         snapshot: StoreSnapshot {
@@ -598,13 +623,21 @@ async fn play_bytes(
         .prepare_playback(duckly_model::StreamId::new("s1"), video)
         .await;
     drop(sub);
+    if end {
+        handle
+            .report(duckly_protocol::PlayerReport::Ended)
+            .await
+            .expect("engine runs");
+        // `close` runs on its own task; give it a moment.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     engine.shutdown().await;
     result
 }
 
 #[tokio::test]
 async fn bytes_play_through_the_configured_gateway() {
-    let playback = play_bytes(Some(Arc::new(LoopbackGateway)))
+    let playback = play_bytes(Some(Arc::new(LoopbackGateway::default())))
         .await
         .expect("playable");
     let crate::Playback::Play(handle) = playback else {
@@ -623,4 +656,77 @@ async fn bytes_without_a_gateway_need_one() {
         error.unsupported,
         Some(duckly_model::Unsupported::NeedsGateway)
     );
+}
+
+#[tokio::test]
+async fn the_gateway_session_is_closed_when_playback_ends() {
+    let gateway = Arc::new(LoopbackGateway::default());
+    play_bytes_and(Some(gateway.clone()), true)
+        .await
+        .expect("playable");
+    assert_eq!(
+        *gateway.closed.lock().expect("lock"),
+        vec!["g1".to_string()]
+    );
+}
+
+/// Claims torrents and says so, like `duckly-torrent`'s resolver.
+struct TorrentKinds;
+
+#[async_trait]
+impl duckly_ports::Resolver for TorrentKinds {
+    fn can_resolve(&self, src: &duckly_model::StreamSource) -> bool {
+        matches!(src, duckly_model::StreamSource::Torrent { .. })
+    }
+    fn source_kinds(&self) -> &'static [&'static str] {
+        &["torrent"]
+    }
+    async fn resolve(
+        &self,
+        _src: &duckly_model::StreamSource,
+        _ctx: &duckly_ports::ResolveCtx,
+    ) -> Result<duckly_ports::Resolved, duckly_ports::ResolveError> {
+        Err(duckly_ports::ResolveError::Failed(
+            "not in this test".to_string(),
+        ))
+    }
+}
+
+/// (playable, unsupported) counts for a torrent-only stream list.
+async fn torrent_listing(with_resolver: bool) -> (usize, usize) {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot {
+            providers: vec![stored("stremio:a", 0)],
+            ..StoreSnapshot::default()
+        },
+        ops: Mutex::new(Vec::new()),
+    });
+    let mut builder = Engine::builder()
+        .store(store)
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }));
+    if with_resolver {
+        builder = builder.resolver(Arc::new(TorrentKinds));
+    }
+    let engine = builder.build().await.expect("engine starts");
+    let video = duckly_model::VideoRef::new(ContentType::movie(), "tt-torrent");
+    let mut sub = engine.handle().streams(video);
+    let view = sub
+        .wait_until(|v| matches!(v, View::Streams(s) if s.complete))
+        .await
+        .expect("streams");
+    let View::Streams(s) = view.as_ref() else {
+        panic!()
+    };
+    let counts = (s.items.len(), s.unsupported.len());
+    drop(sub);
+    engine.shutdown().await;
+    counts
+}
+
+#[tokio::test]
+async fn the_builder_tells_the_core_which_sources_resolvers_play() {
+    assert_eq!(torrent_listing(false).await, (0, 1));
+    assert_eq!(torrent_listing(true).await, (1, 0));
 }

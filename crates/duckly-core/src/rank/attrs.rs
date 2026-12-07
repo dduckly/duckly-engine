@@ -184,6 +184,26 @@ fn audio_langs(text: &str, t: &[String]) -> Vec<LangTag> {
     out
 }
 
+/// Seeders as torrent addons write them: `👤 123`, `Seeders: 123`, `seeds 12`.
+fn seeders(text: &str) -> Option<u32> {
+    let number_after = |rest: &str| {
+        let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().ok()
+    };
+    if let Some(at) = text.find('👤') {
+        let rest = text.get(at + '👤'.len_utf8()..).unwrap_or_default();
+        if let Some(n) = number_after(rest) {
+            return Some(n);
+        }
+    }
+    let lower = text.to_lowercase();
+    ["seeders", "seeds"].iter().find_map(|word| {
+        let at = lower.find(word)?;
+        number_after(lower.get(at + word.len()..).unwrap_or_default())
+    })
+}
+
 impl AttributeParser for DefaultAttributeParser {
     fn parse(&self, name: &str, title: &str) -> StreamAttrs {
         let text = format!("{name}\n{title}");
@@ -195,6 +215,7 @@ impl AttributeParser for DefaultAttributeParser {
             source_kind: source_kind(&t),
             size_bytes: size(&text),
             audio_langs: audio_langs(&text, &t),
+            seeders: seeders(&text),
             confidence: 0.0,
         };
         let found = [
@@ -299,5 +320,18 @@ mod tests {
         assert!((a.confidence - 1.0).abs() < f32::EPSILON);
         assert!(p("", "").confidence.abs() < f32::EPSILON);
         assert!(p("", "").audio_langs.is_empty());
+    }
+
+    #[test]
+    fn seeders_are_read_in_the_usual_forms() {
+        assert_eq!(
+            p("Torrentio\n4k", "Film.2160p 👤 152 💾 20 GB").seeders,
+            Some(152)
+        );
+        assert_eq!(p("x", "👤152").seeders, Some(152));
+        assert_eq!(p("x", "Seeders: 7 | 1080p").seeders, Some(7));
+        assert_eq!(p("x", "seeds 0").seeders, Some(0));
+        assert_eq!(p("x", "Film 1080p 2 GB").seeders, None);
+        assert_eq!(p("x", "👤 many").seeders, None);
     }
 }

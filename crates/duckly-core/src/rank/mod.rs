@@ -10,16 +10,23 @@ pub use search::rank_hits;
 pub use streams::{RankCtx, Scorer, default_scorers, rank_streams};
 pub use subtitles::rank_subtitles;
 
+use std::collections::BTreeSet;
+
 use duckly_model::{StreamSource, Unsupported};
 
-/// Why this build cannot play a source, or `None` if it can.
-pub fn unsupported_of(source: &StreamSource) -> Option<Unsupported> {
-    let kind = match source {
-        StreamSource::Url { .. } | StreamSource::External { .. } => return None,
-        StreamSource::YouTube { .. } => "youtube",
-        StreamSource::Torrent { .. } => "torrent",
-        _ => "unknown",
-    };
+/// Why this build cannot play a source, or `None` if it can. Plain and external URLs are
+/// always playable; other kinds only when a resolver registered them (`resolvable`).
+pub fn unsupported_of(source: &StreamSource, resolvable: &BTreeSet<String>) -> Option<Unsupported> {
+    if matches!(
+        source,
+        StreamSource::Url { .. } | StreamSource::External { .. }
+    ) {
+        return None;
+    }
+    let kind = source.label();
+    if resolvable.contains(kind) {
+        return None;
+    }
     Some(Unsupported::NeedsResolver {
         kind: kind.to_string(),
     })

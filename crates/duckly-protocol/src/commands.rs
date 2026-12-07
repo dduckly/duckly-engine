@@ -128,6 +128,10 @@ pub enum Command {
         stream: StreamId,
         /// The video it plays.
         video: VideoRef,
+        /// Keep the downloaded file after watching (only for streams with `can_keep`).
+        /// Missing in older clients, which means `false`.
+        #[serde(default)]
+        keep: bool,
     },
     /// Progress from the player.
     PlayerReport(PlayerReport),
@@ -138,4 +142,20 @@ pub enum Command {
         /// New state.
         watched: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_clients_without_keep_still_parse() {
+        let json =
+            r#"{"prepare_playback":{"stream":"s1","video":{"content_type":"movie","id":"tt1"}}}"#;
+        let parsed: Result<Command, _> = serde_json::from_str(json);
+        assert!(
+            matches!(parsed, Ok(Command::PreparePlayback { keep: false, .. })),
+            "{parsed:?}"
+        );
+    }
 }

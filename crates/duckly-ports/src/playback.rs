@@ -12,6 +12,9 @@ use duckly_model::{StreamSource, Url};
 pub struct ResolveCtx {
     /// Request headers the provider asked for, already filtered by the allowlist.
     pub headers: Vec<(String, String)>,
+    /// The user wants to keep the downloaded file after watching. Resolvers that do not
+    /// download ignore it.
+    pub keep: bool,
 }
 
 /// What a resolver produced.
@@ -58,6 +61,13 @@ pub enum ResolveError {
 pub trait Resolver: Send + Sync {
     /// Whether this resolver handles the source at all.
     fn can_resolve(&self, src: &StreamSource) -> bool;
+
+    /// Source kinds (`StreamSource::label()`, for example `"torrent"`) this resolver makes
+    /// playable beyond plain URLs. The engine tells the core, so such streams are listed
+    /// as playable instead of `Unsupported(NeedsResolver)`.
+    fn source_kinds(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Resolves it. Must be cancel-safe.
     async fn resolve(&self, src: &StreamSource, ctx: &ResolveCtx)
     -> Result<Resolved, ResolveError>;
@@ -71,6 +81,11 @@ pub trait ByteSource: Send + Sync {
     /// True when the length is known to be zero.
     fn is_empty(&self) -> bool {
         self.len() == Some(0)
+    }
+
+    /// File name, when the source knows it (for the content type the gateway sends).
+    fn filename(&self) -> Option<String> {
+        None
     }
     /// Reads `len` bytes at `offset`. Must be cancel-safe.
     async fn read_at(&self, offset: u64, len: usize) -> std::io::Result<Bytes>;
@@ -86,20 +101,44 @@ pub struct GatewayMeta {
 /// The gateway could not publish.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GatewayError {
-    /// No gateway in this build.
+    /// No gateway is configured (`NoGateway`).
     #[error("no gateway is configured")]
     Unavailable,
+    /// The gateway exists but could not serve (for example, no free loopback port).
+    #[error("gateway failed: {0}")]
+    Failed(String),
+}
+
+/// A published byte source: where the player opens it, and the session to close later.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Published {
+    /// Loopback URL. Its path holds a secret token, so it is never printed.
+    pub url: Url,
+    /// Id for `GatewayPort::close`. Not secret.
+    pub session: String,
+}
+
+impl fmt::Debug for Published {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Published")
+            .field("port", &self.url.port())
+            .field("session", &self.session)
+            .finish()
+    }
 }
 
 /// Serves a byte source over loopback HTTP so any player can open it.
 #[async_trait]
 pub trait GatewayPort: Send + Sync {
-    /// Publishes the source and returns its loopback URL.
+    /// Publishes the source and returns its loopback URL and session.
     async fn publish(
         &self,
         src: Arc<dyn ByteSource>,
         meta: GatewayMeta,
-    ) -> Result<Url, GatewayError>;
+    ) -> Result<Published, GatewayError>;
+
+    /// Stops serving a session. Unknown sessions are ignored.
+    async fn close(&self, session: &str);
 }
 
 /// Null object: the slot for a future gateway. Always `Unavailable`.
@@ -112,7 +151,9 @@ impl GatewayPort for NoGateway {
         &self,
         _src: Arc<dyn ByteSource>,
         _meta: GatewayMeta,
-    ) -> Result<Url, GatewayError> {
+    ) -> Result<Published, GatewayError> {
         Err(GatewayError::Unavailable)
     }
+
+    async fn close(&self, _session: &str) {}
 }

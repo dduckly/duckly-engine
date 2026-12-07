@@ -2,10 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use duckly_model::Url;
 use duckly_model::{RequestId, StreamId, StreamSource, SubtitleCandidate, Unsupported, VideoRef};
 use duckly_ports::{
-    GatewayError, GatewayMeta, Progress, ResolveError, Resolved, StoreOp, StreamMemory,
+    GatewayError, GatewayMeta, Progress, Published, ResolveError, Resolved, StoreOp, StreamMemory,
 };
 use duckly_protocol::{ApiError, ErrorCode, Event, Level, PlayHandle, PlayTarget, PlayerReport};
 
@@ -74,7 +73,12 @@ fn known_subtitles(state: &State, video: &VideoRef) -> Vec<SubtitleCandidate> {
     out
 }
 
-pub(crate) fn prepare(state: &mut State, stream: &StreamId, video: VideoRef) -> Vec<Effect> {
+pub(crate) fn prepare(
+    state: &mut State,
+    stream: &StreamId,
+    video: VideoRef,
+    keep: bool,
+) -> Vec<Effect> {
     let req = state.alloc_req();
     let found = state.queries.values().find_map(|q| match &q.data {
         QueryData::Streams {
@@ -87,7 +91,7 @@ pub(crate) fn prepare(state: &mut State, stream: &StreamId, video: VideoRef) -> 
         let error = ApiError::new(ErrorCode::NotFound, "stream is not in a live streams query");
         return vec![failed(req, error)];
     };
-    if let Some(reason) = unsupported_of(&candidate.source) {
+    if let Some(reason) = unsupported_of(&candidate.source, &state.cfg.resolvable) {
         return vec![failed(req, ApiError::unsupported(reason))];
     }
     match &candidate.source {
@@ -98,6 +102,8 @@ pub(crate) fn prepare(state: &mut State, stream: &StreamId, video: VideoRef) -> 
                 req,
                 source: source.clone(),
                 headers,
+                // Only downloads can be kept.
+                keep: keep && matches!(source, StreamSource::Torrent { .. }),
             };
             let title = title_for(state, &video);
             state.resolves.insert(
@@ -127,12 +133,15 @@ pub(crate) fn resolved(
                 url,
                 headers: allowed_headers(&headers),
             };
-            ready(state, req, pending, target)
+            ready(state, req, pending, target, None)
         }
         // Only bytes: the gateway has to serve them. The answer comes as `Msg::Published`.
         Ok(Resolved::Bytes(source)) => {
+            // The source knows its real file name; the addon's hint is the fallback.
             let meta = GatewayMeta {
-                filename: pending.stream.hints.filename.clone(),
+                filename: source
+                    .filename()
+                    .or_else(|| pending.stream.hints.filename.clone()),
             };
             state.resolves.insert(req, pending);
             vec![Effect::Publish {
@@ -156,18 +165,22 @@ pub(crate) fn resolved(
 pub(crate) fn published(
     state: &mut State,
     req: RequestId,
-    result: Result<Url, GatewayError>,
+    result: Result<Published, GatewayError>,
 ) -> Vec<Effect> {
     let Some(pending) = state.resolves.remove(&req) else {
-        return Vec::new();
+        // Nobody waits for it any more: do not leave the session open.
+        return match result {
+            Ok(published) => vec![Effect::Unpublish(published.session)],
+            Err(_) => Vec::new(),
+        };
     };
     match result {
-        Ok(url) => {
+        Ok(Published { url, session }) => {
             let target = PlayTarget::Gateway {
                 url,
-                session: req.to_string(),
+                session: session.clone(),
             };
-            ready(state, req, pending, target)
+            ready(state, req, pending, target, Some(session))
         }
         // `NoGateway` answers this: the build has no gateway.
         Err(GatewayError::Unavailable) => {
@@ -176,16 +189,33 @@ pub(crate) fn published(
                 ApiError::unsupported(Unsupported::NeedsGateway),
             )]
         }
+        Err(GatewayError::Failed(message)) => {
+            let mut error = ApiError::new(ErrorCode::ProviderFailed, message);
+            error.retryable = true;
+            vec![failed(req, error)]
+        }
     }
 }
 
+/// Ends the current playback and closes its gateway session, if any.
+fn stop_playing(state: &mut State) -> Option<Effect> {
+    state
+        .playing
+        .take()
+        .and_then(|playing| playing.gateway)
+        .map(Effect::Unpublish)
+}
+
 /// Playback can start: hand out the target, remember the stream, track progress.
+/// A playback that was still going is replaced, and its gateway session closed.
 fn ready(
     state: &mut State,
     req: RequestId,
     pending: PendingPlay,
     target: PlayTarget,
+    gateway: Option<String>,
 ) -> Vec<Effect> {
+    let replaced = stop_playing(state);
     let start_at = state
         .progress
         .get(&pending.video)
@@ -207,14 +237,17 @@ fn ready(
     state.playing = Some(Playing {
         video: pending.video,
         last_saved: None,
+        gateway,
     });
-    vec![
+    let mut effects = vec![
         Effect::Emit(Event::PlaybackReady {
             request: req,
             handle,
         }),
         Effect::Persist(StoreOp::RememberStream(memory)),
-    ]
+    ];
+    effects.extend(replaced);
+    effects
 }
 
 fn save(state: &mut State, video: &VideoRef, now: Instant) -> Vec<Effect> {
@@ -297,15 +330,16 @@ pub(crate) fn report(state: &mut State, report: PlayerReport, now: Instant) -> V
         PlayerReport::Ended => {
             let mut effects = save(state, &video, now);
             effects.extend(set_watched(state, &video, true));
-            state.playing = None;
+            effects.extend(stop_playing(state));
             effects
         }
         PlayerReport::Error(message) => {
-            state.playing = None;
-            vec![Effect::Emit(Event::Notice {
+            let mut effects = vec![Effect::Emit(Event::Notice {
                 level: Level::Warning,
                 message: format!("player error: {message}"),
-            })]
+            })];
+            effects.extend(stop_playing(state));
+            effects
         }
         _ => Vec::new(),
     }

@@ -10,12 +10,16 @@ pub use duckly_engine::{
     BuildError, CacheConfig, Engine, EngineBuilder, EngineClosed, EngineHandle, ImageConfig,
     Playback, Subscription,
 };
+pub use duckly_gateway::GatewayConfig;
 pub use duckly_model as model;
 pub use duckly_ports::Bytes;
 pub use duckly_protocol as protocol;
+#[cfg(feature = "torrent")]
+pub use duckly_torrent::TorrentConfig;
 
+use duckly_gateway::LoopbackGateway;
 use duckly_net::{DirectUrlResolver, NetConfig, ReqwestTransport};
-use duckly_ports::{HttpTransport, NoGateway, Store};
+use duckly_ports::{HttpTransport, Store};
 use duckly_store::{MemoryStore, SqliteStore};
 use duckly_stremio::StremioFactory;
 
@@ -28,6 +32,35 @@ pub struct Options {
     pub config: Config,
     /// Network settings.
     pub net: NetConfig,
+    /// Loopback gateway limits (serves byte sources to external players).
+    pub gateway: GatewayConfig,
+    /// Torrent streaming.
+    #[cfg(feature = "torrent")]
+    pub torrent: TorrentOptions,
+}
+
+/// Torrent streaming settings.
+#[cfg(feature = "torrent")]
+#[derive(Debug, Clone)]
+pub struct TorrentOptions {
+    /// Play torrent streams at all. On by default.
+    pub enabled: bool,
+    /// Where torrent data goes. Default: `<data_dir>/torrents`, or a temporary folder
+    /// when the engine keeps everything in memory.
+    pub download_dir: Option<PathBuf>,
+    /// Resolver settings (metadata timeout).
+    pub resolver: TorrentConfig,
+}
+
+#[cfg(feature = "torrent")]
+impl Default for TorrentOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            download_dir: None,
+            resolver: TorrentConfig::default(),
+        }
+    }
 }
 
 /// The engine could not start.
@@ -60,21 +93,48 @@ impl std::error::Error for StartError {}
 pub async fn start(options: Options) -> Result<Engine, StartError> {
     let transport: Arc<dyn HttpTransport> =
         Arc::new(ReqwestTransport::new(options.net).map_err(StartError::Net)?);
-    let store: Arc<dyn Store> = match options.data_dir {
+    let store: Arc<dyn Store> = match options.data_dir.clone() {
         Some(dir) => {
             std::fs::create_dir_all(&dir).map_err(StartError::DataDir)?;
             Arc::new(SqliteStore::open(dir.join("data.db")).map_err(StartError::Store)?)
         }
         None => Arc::new(MemoryStore::new()),
     };
-    Engine::builder()
+    let builder = Engine::builder()
         .store(store)
         .factory(Arc::new(StremioFactory::new(transport.clone())))
         .transport(transport)
         .resolver(Arc::new(DirectUrlResolver))
-        .gateway(Arc::new(NoGateway))
-        .config(options.config)
-        .build()
-        .await
-        .map_err(StartError::Engine)
+        .gateway(Arc::new(LoopbackGateway::new(options.gateway)))
+        .config(options.config);
+    #[cfg(feature = "torrent")]
+    let builder = with_torrents(builder, &options.torrent, options.data_dir.as_deref());
+    builder.build().await.map_err(StartError::Engine)
+}
+
+/// Registers the torrent resolver. librqbit itself starts on the first torrent.
+#[cfg(feature = "torrent")]
+fn with_torrents(
+    builder: EngineBuilder,
+    torrent: &TorrentOptions,
+    data_dir: Option<&std::path::Path>,
+) -> EngineBuilder {
+    if !torrent.enabled {
+        return builder;
+    }
+    let download_dir = torrent
+        .download_dir
+        .clone()
+        .unwrap_or_else(|| match data_dir {
+            Some(dir) => dir.join("torrents"),
+            None => std::env::temp_dir().join("duckly-torrents"),
+        });
+    let backend =
+        duckly_torrent::LibrqbitBackend::new(duckly_torrent::LibrqbitConfig::new(download_dir));
+    let resolver = duckly_torrent::TorrentResolver::new(
+        Arc::new(backend),
+        Arc::new(duckly_net::DefaultUrlVetter),
+        torrent.resolver,
+    );
+    builder.resolver(Arc::new(resolver))
 }

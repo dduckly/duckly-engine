@@ -170,6 +170,7 @@ impl Actor {
                 req,
                 source,
                 headers,
+                keep,
             } => {
                 let tx = self.internal.clone();
                 let resolver = self
@@ -179,7 +180,7 @@ impl Actor {
                     .cloned();
                 let task = tokio::spawn(async move {
                     let result = match resolver {
-                        Some(r) => r.resolve(&source, &ResolveCtx { headers }).await,
+                        Some(r) => r.resolve(&source, &ResolveCtx { headers, keep }).await,
                         None => Err(ResolveError::NoResolver(source.label().to_string())),
                     };
                     let _ = tx.send(Msg::Resolved { req, result });
@@ -194,6 +195,10 @@ impl Actor {
                     let _ = tx.send(Msg::Published { req, result });
                 });
                 self.tasks.insert(req, task.abort_handle());
+            }
+            Effect::Unpublish(session) => {
+                let gateway = self.gateway.clone();
+                tokio::spawn(async move { gateway.close(&session).await });
             }
             Effect::Persist(op) => {
                 if let Some(writer) = &self.writer {

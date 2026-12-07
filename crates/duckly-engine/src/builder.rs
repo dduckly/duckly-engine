@@ -160,6 +160,12 @@ impl EngineBuilder {
         let store = self.store.ok_or(BuildError::MissingStore)?;
         let factory = self.factory.ok_or(BuildError::MissingFactory)?;
         let snapshot = store.load_snapshot().await.map_err(BuildError::Store)?;
+        let mut config = self.config;
+        for resolver in &self.resolvers {
+            config
+                .resolvable
+                .extend(resolver.source_kinds().iter().map(|k| (*k).to_string()));
+        }
 
         let (inbox_tx, inbox_rx) = mpsc::channel(1024);
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
@@ -184,7 +190,7 @@ impl EngineBuilder {
         });
 
         let mut actor = Actor {
-            state: State::new(self.config),
+            state: State::new(config),
             rankers: self.rankers,
             providers: HashMap::new(),
             factory,

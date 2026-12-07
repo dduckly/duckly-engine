@@ -62,7 +62,11 @@ fn command(state: &mut State, cmd: Command, now: Instant) -> Vec<Effect> {
         Command::SetSendVideoHash { provider, allowed } => {
             addons::set_send_video_hash(state, &provider, allowed)
         }
-        Command::PreparePlayback { stream, video } => playback::prepare(state, &stream, video),
+        Command::PreparePlayback {
+            stream,
+            video,
+            keep,
+        } => playback::prepare(state, &stream, video, keep),
         Command::PlayerReport(report) => playback::report(state, report, now),
         Command::MarkWatched { video, watched } => playback::mark_watched(state, &video, watched),
         _ => Vec::new(),
