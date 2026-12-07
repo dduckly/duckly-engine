@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use duckly_model::StreamSource;
 use duckly_ports::{ResolveCtx, ResolveError, Resolved, Resolver, UrlVetter};
 
-use crate::backend::TorrentBackend;
+use crate::backend::{StreamOptions, TorrentBackend};
 use crate::select::choose_file;
 use crate::spec::TorrentSpec;
 
@@ -87,9 +87,13 @@ impl Resolver for TorrentResolver {
             .iter()
             .find(|f| f.index == index)
             .ok_or_else(|| failed("the chosen file is missing"))?;
+        let opts = StreamOptions {
+            keep: ctx.keep,
+            title: ctx.title.clone(),
+        };
         let source = self
             .backend
-            .stream(&spec.info_hash, file, ctx.keep)
+            .stream(&spec.info_hash, file, &opts)
             .await
             .map_err(|e| failed(format!("torrent: {}", e.0)))?;
         Ok(Resolved::Bytes(source))

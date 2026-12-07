@@ -15,6 +15,8 @@ pub struct ResolveCtx {
     /// The user wants to keep the downloaded file after watching. Resolvers that do not
     /// download ignore it.
     pub keep: bool,
+    /// What is being played (e.g. "The Matrix"), for a downloads list.
+    pub title: Option<String>,
 }
 
 /// What a resolver produced.

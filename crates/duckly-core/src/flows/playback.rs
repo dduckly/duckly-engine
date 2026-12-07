@@ -98,14 +98,15 @@ pub(crate) fn prepare(
         StreamSource::External { url } => vec![Effect::Emit(Event::OpenExternal(url.clone()))],
         source => {
             let headers = allowed_headers(&candidate.hints.proxy_request_headers);
+            let title = title_for(state, &video);
             let effect = Effect::Resolve {
                 req,
                 source: source.clone(),
                 headers,
                 // Only downloads can be kept.
                 keep: keep && matches!(source, StreamSource::Torrent { .. }),
+                title: Some(title.clone()),
             };
-            let title = title_for(state, &video);
             state.resolves.insert(
                 req,
                 PendingPlay {

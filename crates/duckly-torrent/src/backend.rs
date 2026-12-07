@@ -22,6 +22,16 @@ pub struct Opened {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendError(pub String);
 
+/// How a file is streamed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StreamOptions {
+    /// Keep the file after watching: never removed by the cache, completed in the
+    /// background, then seeded.
+    pub keep: bool,
+    /// What the user plays, for the downloads list.
+    pub title: Option<String>,
+}
+
 /// What the resolver needs from a BitTorrent client.
 #[async_trait]
 pub trait TorrentBackend: Send + Sync {
@@ -30,12 +40,11 @@ pub trait TorrentBackend: Send + Sync {
     async fn open(&self, spec: &TorrentSpec) -> Result<Opened, BackendError>;
 
     /// Selects one file for download and returns it as random-access bytes. Reads wait
-    /// for missing pieces; pieces near the read position are fetched first. With `keep`
-    /// the file is never removed by the cache policy.
+    /// for missing pieces; pieces near the read position are fetched first.
     async fn stream(
         &self,
         info_hash: &str,
         file: &TorrentFile,
-        keep: bool,
+        opts: &StreamOptions,
     ) -> Result<Arc<dyn ByteSource>, BackendError>;
 }

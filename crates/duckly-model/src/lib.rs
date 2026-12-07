@@ -4,6 +4,7 @@ mod catalog;
 mod content;
 mod descriptors;
 mod details;
+mod downloads;
 mod failure;
 mod ids;
 mod parsed;
@@ -20,6 +21,7 @@ pub use descriptors::{
     ProviderKind, ResourceKind,
 };
 pub use details::{MediaDetails, VideoEntry};
+pub use downloads::DownloadInfo;
 pub use failure::{FailureKind, NetErrorKind, Phase, PolicyViolation, Unsupported};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
 pub use parsed::{Parsed, Warning};

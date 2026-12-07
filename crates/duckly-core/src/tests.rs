@@ -1458,6 +1458,15 @@ fn keep_reaches_the_resolver_only_for_downloads() {
         }
     };
     assert!(keep_of(&mut h, "t"));
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new("t"),
+        video: video(),
+        keep: false,
+    });
+    assert!(
+        matches!(fx.first(), Some(Effect::Resolve { title: Some(t), .. }) if !t.is_empty()),
+        "the resolver learns what is played, for the downloads list"
+    );
     assert!(
         !keep_of(&mut h, "d"),
         "a direct URL is not downloaded, so there is nothing to keep"

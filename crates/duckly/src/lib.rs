@@ -134,11 +134,17 @@ fn with_torrents(
         });
     let mut config = duckly_torrent::LibrqbitConfig::new(download_dir);
     config.policy = torrent.cache;
-    let backend = duckly_torrent::LibrqbitBackend::new(config);
+    let backend = Arc::new(duckly_torrent::LibrqbitBackend::new(config));
+    // Kept torrents resume seeding right away; without them librqbit waits for the first
+    // torrent. A failure here only delays them until the first playback.
+    let resuming = backend.clone();
+    tokio::spawn(async move {
+        let _ = resuming.resume().await;
+    });
     let resolver = duckly_torrent::TorrentResolver::new(
-        Arc::new(backend),
+        backend.clone(),
         Arc::new(duckly_net::DefaultUrlVetter),
         torrent.resolver,
     );
-    builder.resolver(Arc::new(resolver))
+    builder.resolver(Arc::new(resolver)).downloads(backend)
 }

@@ -4,6 +4,7 @@
 //! and the project doc `duckly-torrent.md`.
 
 mod backend;
+mod kept;
 mod librqbit_backend;
 mod lifecycle;
 mod resolver;
@@ -13,7 +14,7 @@ mod spec;
 #[cfg(test)]
 mod tests;
 
-pub use backend::{BackendError, Opened, TorrentBackend};
+pub use backend::{BackendError, Opened, StreamOptions, TorrentBackend};
 pub use librqbit_backend::{LibrqbitBackend, LibrqbitConfig};
 pub use lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
 pub use resolver::{TorrentConfig, TorrentResolver};

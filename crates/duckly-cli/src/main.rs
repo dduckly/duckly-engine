@@ -10,6 +10,9 @@
 //!   addon hash <provider-id> on|off
 //!   home
 //!   image <url>
+//!   downloads
+//!   downloads keep|seed <id> on|off
+//!   downloads remove <id>
 //!   search <text...>
 //!   meta <movie|series> <id>
 //!   streams <movie|series> <video-id>
@@ -37,6 +40,10 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   addon hash <provider-id> on|off    may it receive the video file hash
   home                               the first items of every feed
   image <url>                        fetch an image the way the app does (size check)
+  downloads                          downloaded (torrent) files, kept and cached
+  downloads keep <id> on|off         keep after watching, or return to the cache
+  downloads seed <id> on|off         share a kept file with other peers
+  downloads remove <id>              delete a download and its files
   search <text...>                   search every addon
   meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
   streams <movie|series> <video-id>  ranked streams, e.g. `streams series tt0000002:1:1`
@@ -163,6 +170,48 @@ fn parse_scopes(text: &str) -> Result<Option<Vec<ResourceKind>>, Box<dyn Error>>
         });
     }
     Ok(Some(out))
+}
+
+fn human(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS.get(unit).unwrap_or(&"B"))
+}
+
+async fn downloads(h: &EngineHandle) -> Res {
+    let list = h.downloads().await;
+    if list.is_empty() {
+        println!("no downloads");
+    }
+    for d in list {
+        let name = d.title.or(d.name).unwrap_or_else(|| "?".to_string());
+        let progress = if d.complete {
+            "complete".to_string()
+        } else {
+            format!("{} of {}", human(d.downloaded), human(d.size))
+        };
+        let mut notes = vec![if d.kept { "kept" } else { "cache" }];
+        if d.seeding {
+            notes.push("seeding");
+        } else if d.paused {
+            notes.push("paused");
+        }
+        if d.watching {
+            notes.push("watching");
+        }
+        println!(
+            "{}  {name}  {progress}  up {}  [{}]",
+            d.id,
+            human(d.uploaded),
+            notes.join(", ")
+        );
+    }
+    Ok(())
 }
 
 async fn image(h: &EngineHandle, url: &str) -> Res {
@@ -435,6 +484,14 @@ async fn run() -> Res {
         }
         ["home"] => home(&h).await,
         ["image", url] => image(&h, url).await,
+        ["downloads"] => downloads(&h).await,
+        ["downloads", "keep", id, on @ ("on" | "off")] => {
+            h.set_keep(id, *on == "on").await.map_err(Into::into)
+        }
+        ["downloads", "seed", id, on @ ("on" | "off")] => {
+            h.set_seeding(id, *on == "on").await.map_err(Into::into)
+        }
+        ["downloads", "remove", id] => h.remove_download(id).await.map_err(Into::into),
         ["addon", "list"] => addon_list(&h).await,
         ["addon", "remove", id] => h
             .dispatch(Command::RemoveAddon(ProviderId::new(*id)))

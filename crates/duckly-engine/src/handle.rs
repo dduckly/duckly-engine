@@ -6,10 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use duckly_core::Msg;
+use duckly_model::DownloadInfo;
 use duckly_model::{
     ContentType, Extras, MediaRef, ProviderId, QueryId, StreamId, SubtitleHints, Url, VideoRef,
 };
-use duckly_ports::Bytes;
+use duckly_ports::{Bytes, DownloadError, Downloads};
 use duckly_protocol::{
     ApiError, Command, ErrorCode, Event, InstallPreview, Level, PlayHandle, PlayerReport,
     QueryKind, View,
@@ -110,6 +111,7 @@ pub struct EngineHandle {
     pub(crate) trace: Arc<RingTrace>,
     pub(crate) revision: watch::Receiver<u64>,
     pub(crate) images: Arc<Images>,
+    pub(crate) downloads: Arc<dyn Downloads>,
 }
 
 /// How long `install_addon` and friends wait for their answer event.
@@ -261,6 +263,33 @@ impl EngineHandle {
         self.images.fetch(url).await
     }
 
+    /// Downloaded files (torrents), kept and cached. A snapshot: ask again to refresh.
+    pub async fn downloads(&self) -> Vec<DownloadInfo> {
+        self.downloads.list().await
+    }
+
+    /// Keep a download after watching (completed in the background, then seeded), or
+    /// return it to the cache.
+    pub async fn set_keep(&self, id: &str, keep: bool) -> Result<(), ApiError> {
+        self.downloads
+            .set_keep(id, keep)
+            .await
+            .map_err(download_error)
+    }
+
+    /// Share a kept download with other peers, or stop sharing it.
+    pub async fn set_seeding(&self, id: &str, on: bool) -> Result<(), ApiError> {
+        self.downloads
+            .set_seeding(id, on)
+            .await
+            .map_err(download_error)
+    }
+
+    /// Delete a download and its files now.
+    pub async fn remove_download(&self, id: &str) -> Result<(), ApiError> {
+        self.downloads.remove(id).await.map_err(download_error)
+    }
+
     /// Fetches a manifest and returns what would be installed. Nothing is installed yet.
     pub async fn install_addon(&self, url: &str) -> Result<InstallPreview, ApiError> {
         self.install(url, false).await
@@ -354,4 +383,12 @@ impl EngineHandle {
     pub fn shutdown(&self) {
         let _ = self.ctl.send(Input::Shutdown);
     }
+}
+
+fn download_error(e: DownloadError) -> ApiError {
+    let code = match e {
+        DownloadError::NotFound | DownloadError::NotKept => ErrorCode::InvalidInput,
+        DownloadError::Failed(_) => ErrorCode::ProviderFailed,
+    };
+    ApiError::new(code, e.to_string())
 }

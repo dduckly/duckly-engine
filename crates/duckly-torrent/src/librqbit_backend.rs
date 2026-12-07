@@ -11,17 +11,19 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use duckly_ports::ByteSource;
+use duckly_model::DownloadInfo;
+use duckly_ports::{ByteSource, DownloadError, Downloads};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions,
-    ManagedTorrent, Session, SessionOptions, ValidatedTorrentMetaV1Info,
+    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, ValidatedTorrentMetaV1Info,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio::sync::{Mutex, OnceCell};
 
-use crate::backend::{BackendError, Opened, TorrentBackend};
+use crate::backend::{BackendError, Opened, StreamOptions, TorrentBackend};
+use crate::kept::{self, Kept, KeptEntry};
 use crate::lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
 use crate::select::TorrentFile;
 use crate::spec::TorrentSpec;
@@ -86,7 +88,9 @@ struct Inner {
     session: OnceCell<Arc<Session>>,
     listed: std::sync::Mutex<HashMap<String, Listed>>,
     uses: Uses,
-    kept: std::sync::Mutex<HashSet<String>>,
+    kept: std::sync::Mutex<Kept>,
+    /// Titles of torrents played in this run (kept ones also have theirs in `kept`).
+    titles: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl Drop for Inner {
@@ -133,11 +137,12 @@ impl LibrqbitBackend {
     pub fn new(cfg: LibrqbitConfig) -> Self {
         Self {
             inner: Arc::new(Inner {
-                cfg,
                 session: OnceCell::new(),
                 listed: std::sync::Mutex::new(HashMap::new()),
                 uses: Arc::new(std::sync::Mutex::new(HashMap::new())),
-                kept: std::sync::Mutex::new(HashSet::new()),
+                kept: std::sync::Mutex::new(kept::load(&cfg.download_dir)),
+                titles: std::sync::Mutex::new(HashMap::new()),
+                cfg,
             }),
         }
     }
@@ -148,6 +153,16 @@ impl LibrqbitBackend {
             Some(session) => self.inner.snapshot(session, Instant::now()),
             None => Vec::new(),
         }
+    }
+
+    /// Starts librqbit now when there are kept torrents, so they resume seeding after a
+    /// restart without waiting for the first playback. Without kept torrents it does
+    /// nothing (librqbit then starts with the first torrent).
+    pub async fn resume(&self) -> Result<(), BackendError> {
+        if lock(&self.inner.kept).is_empty() {
+            return Ok(());
+        }
+        self.inner.session().await.map(|_| ())
     }
 
     /// Runs the cache policy once, as if it were `now` (normally every `sweep_every`).
@@ -165,8 +180,11 @@ impl Inner {
                         persistence: None,
                         ..DhtSessionConfig::default()
                     }),
-                    persistence: None,
-                    fastresume: false,
+                    // Torrents and their progress survive a restart (kept ones seed on).
+                    persistence: Some(SessionPersistenceConfig::Json {
+                        folder: Some(self.cfg.download_dir.join(".session")),
+                    }),
+                    fastresume: true,
                     listen: self.cfg.listen.then(|| ListenerOptions {
                         enable_upnp_port_forwarding: false,
                         ipv4_only: self.cfg.ipv4_only,
@@ -188,30 +206,56 @@ impl Inner {
             .await
     }
 
+    fn save_kept(&self) {
+        // The choice still holds for this run when the file cannot be written.
+        let _ = kept::save(&self.cfg.download_dir, &lock(&self.kept));
+    }
+
+    fn keep(&self, info_hash: &str, title: Option<String>) {
+        let title = title.or_else(|| lock(&self.titles).get(info_hash).cloned());
+        lock(&self.kept)
+            .entry(info_hash.to_string())
+            .and_modify(|e| {
+                if e.title.is_none() {
+                    e.title.clone_from(&title);
+                }
+            })
+            .or_insert(KeptEntry {
+                seeding: true,
+                title,
+            });
+        self.save_kept();
+    }
+
     fn initial_peers(&self, mut peers: Vec<SocketAddr>) -> Option<Vec<SocketAddr>> {
         peers.extend(self.cfg.initial_peers.iter().copied());
         (!peers.is_empty()).then_some(peers)
     }
 
     fn snapshot(&self, session: &Arc<Session>, now: Instant) -> Vec<TorrentUse> {
-        let uses = lock(&self.uses);
+        let mut uses = lock(&self.uses);
         let kept = lock(&self.kept);
-        session.with_torrents(|torrents| {
-            torrents
-                .map(|(_, handle)| {
-                    let info_hash = handle.info_hash().as_string();
-                    let state = uses.get(&info_hash).copied();
-                    TorrentUse {
-                        open_streams: state.map_or(0, |s| s.open),
-                        last_used: state.map_or(now, |s| s.last_used),
-                        paused: handle.is_paused(),
-                        bytes: handle.stats().progress_bytes,
-                        kept: kept.contains(&info_hash),
-                        info_hash,
-                    }
-                })
-                .collect()
-        })
+        let handles: Vec<Arc<ManagedTorrent>> =
+            session.with_torrents(|torrents| torrents.map(|(_, h)| h.clone()).collect());
+        handles
+            .iter()
+            .map(|handle| {
+                let info_hash = handle.info_hash().as_string();
+                // A torrent restored after a restart ages from when it was first seen.
+                let state = *uses.entry(info_hash.clone()).or_insert(UseState {
+                    open: 0,
+                    last_used: now,
+                });
+                TorrentUse {
+                    open_streams: state.open,
+                    last_used: state.last_used,
+                    paused: handle.is_paused(),
+                    bytes: handle.stats().progress_bytes,
+                    kept: kept.contains_key(&info_hash),
+                    info_hash,
+                }
+            })
+            .collect()
     }
 
     async fn sweep(&self, now: Instant) {
@@ -232,6 +276,7 @@ impl Inner {
                         let _ = session.delete(TorrentIdOrHash::from(id), true).await;
                     }
                     lock(&self.uses).remove(&hash);
+                    lock(&self.titles).remove(&hash);
                 }
             }
         }
@@ -336,12 +381,15 @@ impl TorrentBackend for LibrqbitBackend {
         &self,
         info_hash: &str,
         file: &TorrentFile,
-        keep: bool,
+        opts: &StreamOptions,
     ) -> Result<Arc<dyn ByteSource>, BackendError> {
         let inner = &self.inner;
         let session = inner.session().await?;
-        if keep {
-            lock(&inner.kept).insert(info_hash.to_string());
+        if let Some(title) = &opts.title {
+            lock(&inner.titles).insert(info_hash.to_string(), title.clone());
+        }
+        if opts.keep {
+            inner.keep(info_hash, opts.title.clone());
         }
         let handle = match managed(session, info_hash) {
             Some(handle) => {
@@ -436,5 +484,117 @@ impl ByteSource for TorrentFileSource {
         let n = stream.read(&mut buf).await?;
         buf.truncate(n);
         Ok(Bytes::from(buf))
+    }
+}
+
+fn not_found_or(e: impl std::fmt::Display) -> DownloadError {
+    DownloadError::Failed(format!("{e:#}"))
+}
+
+impl LibrqbitBackend {
+    fn handle(&self, id: &str) -> Result<(&Arc<Session>, Arc<ManagedTorrent>), DownloadError> {
+        let session = self.inner.session.get().ok_or(DownloadError::NotFound)?;
+        let handle = managed(session, &id.to_ascii_lowercase()).ok_or(DownloadError::NotFound)?;
+        Ok((session, handle))
+    }
+
+    fn info(
+        &self,
+        handle: &ManagedTorrent,
+        uses: &HashMap<String, UseState>,
+        kept: &Kept,
+        titles: &HashMap<String, String>,
+    ) -> DownloadInfo {
+        let id = handle.info_hash().as_string();
+        let stats = handle.stats();
+        let paused = handle.is_paused();
+        let entry = kept.get(&id);
+        DownloadInfo {
+            title: entry
+                .and_then(|e| e.title.clone())
+                .or_else(|| titles.get(&id).cloned()),
+            name: handle.name(),
+            size: stats.total_bytes,
+            downloaded: stats.progress_bytes,
+            uploaded: stats.uploaded_bytes,
+            complete: stats.finished,
+            kept: entry.is_some(),
+            seeding: entry.is_some_and(|e| e.seeding) && stats.finished && !paused,
+            paused,
+            watching: uses.get(&id).is_some_and(|u| u.open > 0),
+            id,
+        }
+    }
+}
+
+#[async_trait]
+impl Downloads for LibrqbitBackend {
+    async fn list(&self) -> Vec<DownloadInfo> {
+        let Some(session) = self.inner.session.get() else {
+            return Vec::new();
+        };
+        let handles: Vec<Arc<ManagedTorrent>> =
+            session.with_torrents(|torrents| torrents.map(|(_, h)| h.clone()).collect());
+        let uses = lock(&self.inner.uses);
+        let kept = lock(&self.inner.kept);
+        let titles = lock(&self.inner.titles);
+        let mut list: Vec<DownloadInfo> = handles
+            .iter()
+            .map(|h| self.info(h, &uses, &kept, &titles))
+            .collect();
+        list.sort_by(|a, b| {
+            b.kept
+                .cmp(&a.kept)
+                .then(a.title.cmp(&b.title))
+                .then(a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    async fn set_keep(&self, id: &str, keep: bool) -> Result<(), DownloadError> {
+        let (session, handle) = self.handle(id)?;
+        let id = handle.info_hash().as_string();
+        if keep {
+            self.inner.keep(&id, None);
+            if handle.is_paused() {
+                // Finish the download in the background, then seed.
+                session.unpause(&handle).await.map_err(not_found_or)?;
+            }
+        } else {
+            lock(&self.inner.kept).remove(&id);
+            self.inner.save_kept();
+        }
+        Ok(())
+    }
+
+    async fn set_seeding(&self, id: &str, on: bool) -> Result<(), DownloadError> {
+        let (session, handle) = self.handle(id)?;
+        let id = handle.info_hash().as_string();
+        {
+            let mut kept = lock(&self.inner.kept);
+            let entry = kept.get_mut(&id).ok_or(DownloadError::NotKept)?;
+            entry.seeding = on;
+        }
+        self.inner.save_kept();
+        match (on, handle.is_paused()) {
+            (true, true) => session.unpause(&handle).await.map_err(not_found_or),
+            (false, false) => session.pause(&handle).await.map_err(not_found_or),
+            _ => Ok(()),
+        }
+    }
+
+    async fn remove(&self, id: &str) -> Result<(), DownloadError> {
+        let (session, handle) = self.handle(id)?;
+        let id = handle.info_hash().as_string();
+        session
+            .delete(TorrentIdOrHash::from(handle.info_hash()), true)
+            .await
+            .map_err(not_found_or)?;
+        lock(&self.inner.uses).remove(&id);
+        lock(&self.inner.titles).remove(&id);
+        if lock(&self.inner.kept).remove(&id).is_some() {
+            self.inner.save_kept();
+        }
+        Ok(())
     }
 }

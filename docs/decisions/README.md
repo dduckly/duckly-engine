@@ -41,3 +41,4 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [037: Seeders in ranking; the keep choice travels with the playback](037-seeders-and-the-keep-choice.md)
 - [038: The librqbit adapter](038-librqbit-adapter.md)
 - [039: Torrent lifetime and the cache cap](039-torrent-lifetime-and-cache.md)
+- [040: A downloads port; kept files are the backend's](040-downloads-port-and-kept-files.md)

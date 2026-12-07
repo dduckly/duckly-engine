@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use duckly_gateway::LoopbackGateway;
 use duckly_model::StreamSource;
 use duckly_net::DefaultUrlVetter;
-use duckly_ports::{GatewayMeta, GatewayPort, ResolveCtx, Resolved, Resolver};
+use duckly_ports::{Downloads, GatewayMeta, GatewayPort, ResolveCtx, Resolved, Resolver};
 use duckly_torrent::{
     CachePolicy, LibrqbitBackend, LibrqbitConfig, TorrentConfig, TorrentResolver,
 };
@@ -145,9 +145,33 @@ struct Swarm {
     _seeder: Arc<Session>,
     seed_root: PathBuf,
     client_root: PathBuf,
+    peer: std::net::SocketAddr,
+    policy: CachePolicy,
     backend: Arc<LibrqbitBackend>,
     resolver: TorrentResolver,
     info_hash: String,
+}
+
+fn client(
+    root: &Path,
+    peer: std::net::SocketAddr,
+    policy: CachePolicy,
+) -> (Arc<LibrqbitBackend>, TorrentResolver) {
+    let backend = Arc::new(LibrqbitBackend::new(LibrqbitConfig {
+        download_dir: root.to_path_buf(),
+        dht: false,
+        listen: false,
+        initial_peers: vec![peer],
+        ipv4_only: true,
+        policy,
+        sweep_every: Duration::from_secs(3600), // the tests sweep by hand
+    }));
+    let resolver = TorrentResolver::new(
+        backend.clone(),
+        Arc::new(DefaultUrlVetter),
+        TorrentConfig::default(),
+    );
+    (backend, resolver)
 }
 
 impl Swarm {
@@ -155,24 +179,13 @@ impl Swarm {
         let seed_root = temp_dir("seed");
         let client_root = temp_dir("client");
         let (seeder, peer, info_hash) = seeder(&seed_root).await;
-        let backend = Arc::new(LibrqbitBackend::new(LibrqbitConfig {
-            download_dir: client_root.clone(),
-            dht: false,
-            listen: false,
-            initial_peers: vec![peer],
-            ipv4_only: true,
-            policy,
-            sweep_every: Duration::from_secs(3600), // the tests sweep by hand
-        }));
-        let resolver = TorrentResolver::new(
-            backend.clone(),
-            Arc::new(DefaultUrlVetter),
-            TorrentConfig::default(),
-        );
+        let (backend, resolver) = client(&client_root, peer, policy);
         Self {
             _seeder: seeder,
             seed_root,
             client_root,
+            peer,
+            policy,
             backend,
             resolver,
             info_hash,
@@ -187,6 +200,7 @@ impl Swarm {
         };
         let ctx = ResolveCtx {
             keep,
+            title: Some("Test Film".to_string()),
             ..ResolveCtx::default()
         };
         match self
@@ -198,6 +212,29 @@ impl Swarm {
             Resolved::Bytes(bytes) => bytes,
             _ => panic!("bytes expected"),
         }
+    }
+
+    /// Stops the client like an engine shutdown and starts a new one on the same folder.
+    async fn restart(&mut self) {
+        let (backend, resolver) = client(&self.client_root, self.peer, self.policy);
+        self.resolver = resolver; // drops the old resolver's handle on the old backend
+        self.backend = backend; // the old backend goes, its session is cancelled
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        self.backend.resume().await.expect("resumed");
+    }
+
+    /// Waits until the download list shows the torrent complete.
+    async fn wait_complete(&self) -> duckly_model::DownloadInfo {
+        for _ in 0..300 {
+            if let Some(d) = self.backend.list().await.into_iter().find(|d| d.complete) {
+                return d;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!(
+            "the download never completed: {:?}",
+            self.backend.list().await
+        );
     }
 
     fn movie_path(&self) -> PathBuf {
@@ -351,4 +388,93 @@ async fn over_the_cap_idle_torrents_are_deleted_but_kept_ones_stay() {
     })
     .await
     .expect("finished within 90 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_file_completes_seeds_and_survives_a_restart() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(true).await;
+        bytes.read_at(0, 1000).await.expect("read");
+        drop(bytes); // the player stops early; the kept file is finished in the background
+
+        let done = swarm.wait_complete().await;
+        assert!(done.kept && done.seeding, "{done:?}");
+        assert_eq!(done.title.as_deref(), Some("Test Film"));
+        assert!(!done.watching);
+        assert_eq!(
+            std::fs::read(swarm.movie_path()).expect("file").len(),
+            MOVIE_LEN
+        );
+
+        // Seeding can be paused and resumed by the user.
+        swarm
+            .backend
+            .set_seeding(&done.id, false)
+            .await
+            .expect("pause seeding");
+        let paused = swarm.backend.list().await.remove(0);
+        assert!(paused.paused && !paused.seeding);
+        swarm
+            .backend
+            .set_seeding(&done.id, true)
+            .await
+            .expect("seed again");
+        assert!(swarm.backend.list().await.remove(0).seeding);
+
+        // After a restart the kept file is still there, kept and seeding, without a playback.
+        swarm.restart().await;
+        let restored = swarm.wait_complete().await;
+        assert_eq!(restored.id, done.id);
+        assert!(restored.kept && restored.seeding, "{restored:?}");
+        assert_eq!(restored.title.as_deref(), Some("Test Film"));
+
+        // Removing deletes it and its files.
+        swarm.backend.remove(&done.id).await.expect("removed");
+        assert!(swarm.backend.list().await.is_empty());
+        assert!(!swarm.movie_path().exists());
+    })
+    .await
+    .expect("finished within 120 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cached_file_can_be_kept_later_and_released_again() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(false).await;
+        bytes.read_at(0, 1000).await.expect("read");
+        drop(bytes);
+        swarm.backend.sweep(later(6)).await;
+        let cached = swarm.backend.list().await.remove(0);
+        assert!(!cached.kept && cached.paused);
+        assert!(
+            swarm.backend.set_seeding(&cached.id, true).await.is_err(),
+            "only kept files seed"
+        );
+
+        swarm
+            .backend
+            .set_keep(&cached.id, true)
+            .await
+            .expect("kept");
+        let kept = swarm.wait_complete().await;
+        assert!(kept.kept && kept.seeding);
+
+        swarm
+            .backend
+            .set_keep(&kept.id, false)
+            .await
+            .expect("released");
+        swarm.backend.sweep(later(6)).await;
+        let released = swarm.backend.list().await.remove(0);
+        assert!(
+            !released.kept && released.paused,
+            "back in the cache: paused when idle"
+        );
+    })
+    .await
+    .expect("finished within 120 s");
 }

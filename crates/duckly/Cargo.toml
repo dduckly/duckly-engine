@@ -16,11 +16,12 @@ duckly-protocol = { path = "../duckly-protocol" }
 duckly-store = { path = "../duckly-store" }
 duckly-stremio = { path = "../duckly-stremio" }
 duckly-torrent = { path = "../duckly-torrent", optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
 
 [features]
 default = ["torrent"]
 # Torrent streams through librqbit (decision 034). Without it, torrents stay unsupported.
-torrent = ["dep:duckly-torrent"]
+torrent = ["dep:duckly-torrent", "dep:tokio"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

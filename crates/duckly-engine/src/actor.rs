@@ -171,6 +171,7 @@ impl Actor {
                 source,
                 headers,
                 keep,
+                title,
             } => {
                 let tx = self.internal.clone();
                 let resolver = self
@@ -180,7 +181,17 @@ impl Actor {
                     .cloned();
                 let task = tokio::spawn(async move {
                     let result = match resolver {
-                        Some(r) => r.resolve(&source, &ResolveCtx { headers, keep }).await,
+                        Some(r) => {
+                            r.resolve(
+                                &source,
+                                &ResolveCtx {
+                                    headers,
+                                    keep,
+                                    title,
+                                },
+                            )
+                            .await
+                        }
                         None => Err(ResolveError::NoResolver(source.label().to_string())),
                     };
                     let _ = tx.send(Msg::Resolved { req, result });

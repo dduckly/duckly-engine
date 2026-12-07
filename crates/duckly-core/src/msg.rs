@@ -127,6 +127,8 @@ pub enum Effect {
         headers: Vec<(String, String)>,
         /// Keep the downloaded file after watching.
         keep: bool,
+        /// What is being played, for a downloads list.
+        title: Option<String>,
     },
     /// Publish bytes through the gateway so a player can open them.
     Publish {

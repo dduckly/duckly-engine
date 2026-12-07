@@ -730,3 +730,98 @@ async fn the_builder_tells_the_core_which_sources_resolvers_play() {
     assert_eq!(torrent_listing(false).await, (0, 1));
     assert_eq!(torrent_listing(true).await, (1, 0));
 }
+
+// ---- downloads ----------------------------------------------------------------------
+
+#[derive(Default)]
+struct FakeDownloads {
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl duckly_ports::Downloads for FakeDownloads {
+    async fn list(&self) -> Vec<duckly_model::DownloadInfo> {
+        vec![duckly_model::DownloadInfo {
+            id: "abc".to_string(),
+            title: Some("Film".to_string()),
+            name: None,
+            size: 10,
+            downloaded: 5,
+            uploaded: 0,
+            complete: false,
+            kept: true,
+            seeding: false,
+            paused: false,
+            watching: true,
+        }]
+    }
+    async fn set_keep(&self, id: &str, keep: bool) -> Result<(), duckly_ports::DownloadError> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("keep {id} {keep}"));
+        Ok(())
+    }
+    async fn set_seeding(&self, id: &str, _on: bool) -> Result<(), duckly_ports::DownloadError> {
+        Err(if id == "abc" {
+            duckly_ports::DownloadError::NotKept
+        } else {
+            duckly_ports::DownloadError::Failed("disk full".to_string())
+        })
+    }
+    async fn remove(&self, id: &str) -> Result<(), duckly_ports::DownloadError> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("remove {id}"));
+        Ok(())
+    }
+}
+
+async fn engine_with(downloads: Option<Arc<FakeDownloads>>) -> Engine {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot::default(),
+        ops: Mutex::new(Vec::new()),
+    });
+    let mut builder = Engine::builder()
+        .store(store)
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }));
+    if let Some(d) = downloads {
+        builder = builder.downloads(d);
+    }
+    builder.build().await.expect("engine starts")
+}
+
+#[tokio::test]
+async fn without_a_downloads_backend_there_is_nothing_to_manage() {
+    let engine = engine_with(None).await;
+    let h = engine.handle();
+    assert!(h.downloads().await.is_empty());
+    let error = h.set_keep("abc", true).await.expect_err("nothing to keep");
+    assert_eq!(error.code, duckly_protocol::ErrorCode::InvalidInput);
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_handle_passes_downloads_through_and_maps_errors() {
+    let fake = Arc::new(FakeDownloads::default());
+    let engine = engine_with(Some(fake.clone())).await;
+    let h = engine.handle();
+    let list = h.downloads().await;
+    assert_eq!(list.first().and_then(|d| d.title.as_deref()), Some("Film"));
+    h.set_keep("abc", false).await.expect("ok");
+    h.remove_download("abc").await.expect("ok");
+    assert_eq!(
+        *fake.calls.lock().expect("lock"),
+        ["keep abc false", "remove abc"]
+    );
+
+    let not_kept = h.set_seeding("abc", true).await.expect_err("not kept");
+    assert_eq!(not_kept.code, duckly_protocol::ErrorCode::InvalidInput);
+    assert!(not_kept.message.contains("kept"));
+    let failed = h.set_seeding("other", true).await.expect_err("failed");
+    assert_eq!(failed.code, duckly_protocol::ErrorCode::ProviderFailed);
+    engine.shutdown().await;
+}

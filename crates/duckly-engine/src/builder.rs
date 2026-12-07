@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use duckly_core::{Config, Msg, Rankers, State};
 use duckly_ports::{
-    GatewayPort, HttpTransport, NoGateway, ProviderFactory, Resolver, Store, StoreError,
+    Downloads, GatewayPort, HttpTransport, NoDownloads, NoGateway, ProviderFactory, Resolver,
+    Store, StoreError,
 };
 use duckly_protocol::{Event, Level};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -79,6 +80,7 @@ pub struct EngineBuilder {
     trace_capacity: usize,
     transport: Option<Arc<dyn HttpTransport>>,
     images: ImageConfig,
+    downloads: Arc<dyn Downloads>,
 }
 
 impl Default for EngineBuilder {
@@ -94,6 +96,7 @@ impl Default for EngineBuilder {
             trace_capacity: 50,
             transport: None,
             images: ImageConfig::default(),
+            downloads: Arc::new(NoDownloads),
         }
     }
 }
@@ -146,6 +149,13 @@ impl EngineBuilder {
     /// image requests fail as unsupported.
     pub fn transport(mut self, transport: Arc<dyn HttpTransport>) -> Self {
         self.transport = Some(transport);
+        self
+    }
+
+    /// Downloaded files (torrents) front ends can list, keep, seed and remove.
+    /// `NoDownloads` by default.
+    pub fn downloads(mut self, downloads: Arc<dyn Downloads>) -> Self {
+        self.downloads = downloads;
         self
     }
 
@@ -218,6 +228,7 @@ impl EngineBuilder {
             trace,
             revision: revision_rx,
             images: Arc::new(Images::new(self.transport, self.images)),
+            downloads: self.downloads,
         };
         Ok(Engine { handle, task })
     }

@@ -10,7 +10,7 @@ duckly-model = { path = "../duckly-model" }
 serde = { version = "1.0.229", features = ["derive"] }
 
 [dev-dependencies]
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [lints]
 workspace = true

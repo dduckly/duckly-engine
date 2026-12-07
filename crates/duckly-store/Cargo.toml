@@ -10,7 +10,7 @@ async-trait = "0.1.92"
 duckly-model = { path = "../duckly-model" }
 duckly-ports = { path = "../duckly-ports" }
 rusqlite = { version = "0.43", features = ["bundled"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [dev-dependencies]
 futures = "0.3.34"
