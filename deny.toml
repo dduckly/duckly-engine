@@ -8,6 +8,12 @@ all-features = false
 # Known vulnerabilities and unmaintained crates fail the check.
 version = 2
 yanked = "deny"
+ignore = [
+    # ringbuf 0.4.8 through librqbit-utp 0.7.0, which pins ^0.4.7. The bug needs an
+    # element whose Drop panics; librqbit-utp only stores u8, whose Drop does nothing,
+    # so it cannot be reached. Remove when librqbit moves to ringbuf >= 0.5.2.
+    { id = "RUSTSEC-2026-0293", reason = "unreachable: ring buffer of u8 only (librqbit-utp)" },
+]
 
 [licenses]
 version = 2
@@ -26,6 +32,10 @@ allow = [
     # unmodified. Decision 038.
     "MPL-2.0",
 ]
+
+# Our own crates are `publish = false` and carry no license field yet.
+[licenses.private]
+ignore = true
 
 [bans]
 multiple-versions = "warn"
