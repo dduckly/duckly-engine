@@ -81,7 +81,7 @@ pub(crate) fn wrong_kind() -> FailureKind {
     }
 }
 
-/// Disabled providers are skipped before anything else.
-pub(crate) fn gate(entry: &ProviderEntry) -> Option<SkipReason> {
-    (!entry.enabled).then_some(SkipReason::Disabled)
+/// Disabled providers and resources outside a provider's scopes are skipped.
+pub(crate) fn gate(entry: &ProviderEntry, resource: &ResourceKind) -> Option<SkipReason> {
+    entry.gate(resource)
 }

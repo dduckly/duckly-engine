@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::dates::parse_iso8601;
 use crate::manifest::lenient;
-use crate::responses::{ResponseError, image_url};
+use crate::responses::{ResponseError, image_url, text};
 
 #[derive(Deserialize)]
 struct RawMetaResponse {
@@ -18,16 +18,16 @@ struct RawMetaResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawMeta {
-    id: String,
+    id: Option<Value>,
     #[serde(rename = "type")]
-    content_type: Option<String>,
-    name: String,
-    description: Option<String>,
-    poster: Option<String>,
-    background: Option<String>,
-    logo: Option<String>,
-    runtime: Option<String>,
-    released: Option<String>,
+    content_type: Option<Value>,
+    name: Option<Value>,
+    description: Option<Value>,
+    poster: Option<Value>,
+    background: Option<Value>,
+    logo: Option<Value>,
+    runtime: Option<Value>,
+    released: Option<Value>,
     imdb_rating: Option<Value>,
     genres: Option<Value>,
     director: Option<Value>,
@@ -44,13 +44,13 @@ struct RawHints {
 
 #[derive(Deserialize)]
 struct RawVideo {
-    id: String,
-    title: Option<String>,
-    released: Option<String>,
+    id: Option<Value>,
+    title: Option<Value>,
+    released: Option<Value>,
     season: Option<Value>,
     episode: Option<Value>,
-    thumbnail: Option<String>,
-    overview: Option<String>,
+    thumbnail: Option<Value>,
+    overview: Option<Value>,
 }
 
 /// Accepts a number or a numeric string; anything else is a warning.
@@ -80,6 +80,23 @@ fn date(raw: Option<String>, path: &str, warnings: &mut Vec<Warning>) -> Option<
     parsed
 }
 
+/// A list of names; a single string is taken as a list of one (addons do both).
+fn names(raw: Option<Value>, path: &str, warnings: &mut Vec<Warning>) -> Vec<String> {
+    match raw {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(one)) => vec![one],
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, item)| text(Some(item), &format!("{path}[{i}]"), warnings))
+            .collect(),
+        Some(_) => {
+            warnings.push(Warning::new(path, "expected a list of names"));
+            Vec::new()
+        }
+    }
+}
+
 /// Some addons send the rating as text, some as a number.
 fn rating_text(raw: Option<Value>) -> Option<String> {
     match raw? {
@@ -101,13 +118,21 @@ fn parse_videos(raw: Vec<Value>, warnings: &mut Vec<Warning>) -> Vec<VideoEntry>
             }
         };
 
-        let title = item.title.unwrap_or_else(|| item.id.clone());
-        let mut entry = VideoEntry::new(item.id, title);
+        // Without an id an episode cannot be played: skip it.
+        let Some(id) = text(item.id, &format!("{path}.id"), warnings) else {
+            warnings.push(Warning::new(path, "missing `id`, episode skipped"));
+            continue;
+        };
+        let title =
+            text(item.title, &format!("{path}.title"), warnings).unwrap_or_else(|| id.clone());
+        let mut entry = VideoEntry::new(id, title);
         entry.season = number(item.season, &format!("{path}.season"), warnings);
         entry.episode = number(item.episode, &format!("{path}.episode"), warnings);
-        entry.released = date(item.released, &format!("{path}.released"), warnings);
-        entry.thumbnail = image_url(item.thumbnail, &format!("{path}.thumbnail"), warnings);
-        entry.overview = item.overview;
+        let released = text(item.released, &format!("{path}.released"), warnings);
+        entry.released = date(released, &format!("{path}.released"), warnings);
+        let thumbnail = text(item.thumbnail, &format!("{path}.thumbnail"), warnings);
+        entry.thumbnail = image_url(thumbnail, &format!("{path}.thumbnail"), warnings);
+        entry.overview = text(item.overview, &format!("{path}.overview"), warnings);
         videos.push(entry);
     }
     videos
@@ -123,26 +148,36 @@ pub fn parse_meta(
     let raw: RawMeta = serde_json::from_value(response.meta)?;
     let mut warnings = Vec::new();
 
-    let content_type = raw
-        .content_type
-        .as_deref()
+    let id = text(raw.id, "meta.id", &mut warnings);
+    let name = text(raw.name, "meta.name", &mut warnings);
+    let Some(id) = id else {
+        return Err(ResponseError::MissingField("meta.id".to_string()));
+    };
+    let Some(name) = name else {
+        return Err(ResponseError::MissingField("meta.name".to_string()));
+    };
+    let content_type = text(raw.content_type, "meta.type", &mut warnings)
         .map(ContentType::new)
         .unwrap_or_else(|| fallback_type.clone());
     let hints: RawHints = lenient(raw.behavior_hints, "meta.behaviorHints", &mut warnings);
     let raw_videos: Vec<Value> = lenient(raw.videos, "meta.videos", &mut warnings);
 
-    let media = MediaRef::new(content_type, raw.id);
-    let mut details = MediaDetails::new(media, raw.name, provider.clone());
-    details.description = raw.description;
-    details.poster = image_url(raw.poster, "meta.poster", &mut warnings);
-    details.background = image_url(raw.background, "meta.background", &mut warnings);
-    details.logo = image_url(raw.logo, "meta.logo", &mut warnings);
-    details.genres = lenient(raw.genres, "meta.genres", &mut warnings);
-    details.runtime_text = raw.runtime;
-    details.released = date(raw.released, "meta.released", &mut warnings);
+    let media = MediaRef::new(content_type, id);
+    let mut details = MediaDetails::new(media, name, provider.clone());
+    details.description = text(raw.description, "meta.description", &mut warnings);
+    let poster = text(raw.poster, "meta.poster", &mut warnings);
+    details.poster = image_url(poster, "meta.poster", &mut warnings);
+    let background = text(raw.background, "meta.background", &mut warnings);
+    details.background = image_url(background, "meta.background", &mut warnings);
+    let logo = text(raw.logo, "meta.logo", &mut warnings);
+    details.logo = image_url(logo, "meta.logo", &mut warnings);
+    details.genres = names(raw.genres, "meta.genres", &mut warnings);
+    details.runtime_text = text(raw.runtime, "meta.runtime", &mut warnings);
+    let released = text(raw.released, "meta.released", &mut warnings);
+    details.released = date(released, "meta.released", &mut warnings);
     details.rating_text = rating_text(raw.imdb_rating);
-    details.cast = lenient(raw.cast, "meta.cast", &mut warnings);
-    details.directors = lenient(raw.director, "meta.director", &mut warnings);
+    details.cast = names(raw.cast, "meta.cast", &mut warnings);
+    details.directors = names(raw.director, "meta.director", &mut warnings);
     details.default_video_id = hints.default_video_id;
     details.videos = parse_videos(raw_videos, &mut warnings);
 

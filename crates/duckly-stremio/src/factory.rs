@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use duckly_model::{FailureKind, Parsed, ProviderDescriptor, ProviderId, Url};
 use duckly_ports::{
     HttpRequest, HttpTransport, Limits, Provider, ProviderError, ProviderFactory, StoredProvider,
+    Trust,
 };
 
 use crate::streams::fnv1a;
@@ -41,11 +42,16 @@ impl StremioFactory {
 
 #[async_trait]
 impl ProviderFactory for StremioFactory {
-    async fn probe(&self, url: &Url) -> Result<Parsed<ProviderDescriptor>, ProviderError> {
-        let response = self
-            .http
-            .get(HttpRequest::get(url.clone(), Limits::manifest()))
-            .await?;
+    async fn probe(
+        &self,
+        url: &Url,
+        local: bool,
+    ) -> Result<Parsed<ProviderDescriptor>, ProviderError> {
+        let mut request = HttpRequest::get(url.clone(), Limits::manifest());
+        if local {
+            request.trust = Trust::Local;
+        }
+        let response = self.http.get(request).await?;
         if !response.is_success() {
             return Err(ProviderError::new(
                 FailureKind::HttpStatus(response.status),
@@ -54,7 +60,8 @@ impl ProviderFactory for StremioFactory {
         }
         // Error text from serde never contains the URL.
         let manifest = parse_manifest(&response.body).map_err(|e| invalid("$", e.to_string()))?;
-        let descriptor = to_descriptor(&manifest.value, provider_id(url));
+        let mut descriptor = to_descriptor(&manifest.value, provider_id(url));
+        descriptor.flags.is_local = local;
         Ok(Parsed::with_warnings(descriptor, manifest.warnings))
     }
 

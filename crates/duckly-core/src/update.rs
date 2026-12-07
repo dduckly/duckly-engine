@@ -27,6 +27,7 @@ pub fn update(state: &mut State, msg: Msg, now: Instant) -> Vec<Effect> {
         } => response(state, req, elapsed, result, now),
         Msg::Timer(TimerId::Deadline(id)) => crate::fanout::on_deadline(state, id, now),
         Msg::Timer(TimerId::Hedge(id, attempt)) => meta::on_hedge(state, id, attempt, now),
+        Msg::Timer(TimerId::Refresh) => install::refresh_all(state, now),
         Msg::Probed { req, result } => install::probed(state, req, result, now),
         Msg::Resolved { req, result } => playback::resolved(state, req, result),
         Msg::Loaded(snapshot) => addons::loaded(state, snapshot, now),
@@ -37,12 +38,19 @@ fn command(state: &mut State, cmd: Command, now: Instant) -> Vec<Effect> {
     match cmd {
         Command::Subscribe { id, kind } => subscribe(state, id, kind, now),
         Command::Unsubscribe(id) => unsubscribe(state, id),
-        Command::LoadMore { id } => catalogs::load_more(state, id, now),
-        Command::InstallAddon { url } => install::install(state, &url),
+        Command::LoadMore { id, shelf } => catalogs::load_more(state, id, shelf, now),
+        Command::InstallAddon { url, local } => install::install(state, &url, local),
         Command::ConfirmInstall { preview_id } => install::confirm(state, preview_id, now),
         Command::RemoveAddon(id) => addons::remove(state, &id),
         Command::EnableAddon(id, enabled) => addons::enable(state, &id, enabled),
         Command::ReorderAddons(order) => addons::reorder(state, order),
+        Command::RefreshAddon(id) => install::refresh_one(state, &id),
+        Command::SetAddonScopes { provider, scopes } => {
+            addons::set_scopes(state, &provider, scopes)
+        }
+        Command::SetSendVideoHash { provider, allowed } => {
+            addons::set_send_video_hash(state, &provider, allowed)
+        }
         Command::PreparePlayback { stream, video } => playback::prepare(state, &stream, video),
         Command::PlayerReport(report) => playback::report(state, report, now),
         Command::MarkWatched { video, watched } => playback::mark_watched(state, &video, watched),

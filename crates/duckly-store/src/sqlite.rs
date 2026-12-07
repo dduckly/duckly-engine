@@ -17,7 +17,8 @@ use crate::{MEMORY_LIMIT, store_error};
 
 /// Schema steps. Step `n` moves `user_version` from `n` to `n + 1`. Never edit a step that
 /// shipped; add a new one.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE providers (
     id            TEXT PRIMARY KEY,
     descriptor    TEXT NOT NULL,
@@ -41,7 +42,12 @@ CREATE TABLE memory (
     provider     TEXT NOT NULL,
     binge_group  TEXT
 );
-"];
+",
+    r"
+-- Per-provider scopes (JSON list of resources); NULL means all resources.
+ALTER TABLE providers ADD COLUMN scopes TEXT;
+",
+];
 
 /// Brings the schema up to date. Safe to run on every start.
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -86,7 +92,7 @@ impl SqliteStore {
         Self::from_connection(conn)
     }
 
-    fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
+    pub(crate) fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
         // WAL keeps readers and the single writer from blocking each other.
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
             .map_err(store_error)?;
@@ -105,7 +111,8 @@ impl SqliteStore {
 
 fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
     let mut stmt = conn.prepare(
-        "SELECT descriptor, transport_url, enabled, position FROM providers ORDER BY position, id",
+        "SELECT descriptor, transport_url, enabled, position, scopes FROM providers \
+         ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -113,11 +120,12 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
             row.get::<_, String>(1)?,
             row.get::<_, bool>(2)?,
             row.get::<_, i64>(3)?,
+            row.get::<_, Option<String>>(4)?,
         ))
     })?;
     let mut providers = Vec::new();
     for row in rows {
-        let (json, transport_url, enabled, position) = row?;
+        let (json, transport_url, enabled, position, scopes) = row?;
         // A row that no longer parses (older schema of the descriptor) is skipped, not fatal.
         let Ok(descriptor) = serde_json::from_str::<ProviderDescriptor>(&json) else {
             continue;
@@ -127,6 +135,8 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
             transport_url,
             enabled,
             position: u32::try_from(position).unwrap_or(u32::MAX),
+            // Unreadable scopes fall back to "all": never lock a provider out by accident.
+            scopes: scopes.and_then(|s| serde_json::from_str(&s).ok()),
         });
     }
 
@@ -176,18 +186,23 @@ fn apply(conn: &mut Connection, op: StoreOp) -> Result<(), StoreError> {
     match op {
         StoreOp::UpsertProvider(p) => {
             let json = serde_json::to_string(&p.descriptor).map_err(store_error)?;
+            let scopes = match &p.scopes {
+                Some(list) => Some(serde_json::to_string(list).map_err(store_error)?),
+                None => None,
+            };
             conn.execute(
-                "INSERT INTO providers (id, descriptor, transport_url, enabled, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO providers (id, descriptor, transport_url, enabled, position, scopes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(id) DO UPDATE SET descriptor = excluded.descriptor,
                      transport_url = excluded.transport_url, enabled = excluded.enabled,
-                     position = excluded.position",
+                     position = excluded.position, scopes = excluded.scopes",
                 params![
                     p.descriptor.id.as_str(),
                     json,
                     p.transport_url,
                     p.enabled,
-                    p.position
+                    p.position,
+                    scopes
                 ],
             )
             .map_err(store_error)?;

@@ -1,0 +1,7 @@
+{ "id": "org.example.messy", "version": "1.0.0", "name": "Messy",
+  "resources": [ "catalog", 42, { "types": ["movie"] }, { "name": "meta" } ],
+  "types": ["movie"],
+  "catalogs": [ { "type": "movie", "id": "ok" }, { "id": "no-type" }, "not an object" ],
+  "behaviorHints": "should be an object",
+  "futureFlag": true,
+  "config": [ { "key": "token", "type": "text" } ] }

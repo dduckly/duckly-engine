@@ -1,7 +1,8 @@
 //! What a client can ask for.
 
 use duckly_model::{
-    ContentType, Extras, MediaRef, ProviderId, QueryId, StreamId, SubtitleHints, VideoRef,
+    ContentType, Extras, MediaRef, ProviderId, QueryId, ResourceKind, StreamId, SubtitleHints,
+    VideoRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,15 +78,22 @@ pub enum Command {
     },
     /// Stop a live query and cancel everything it still waits for.
     Unsubscribe(QueryId),
-    /// Load the next page of a shelf.
+    /// Load the next page of a shelf query, or of one row of a home query.
     LoadMore {
-        /// The shelf query.
+        /// The shelf or home query.
         id: QueryId,
+        /// For a home query: which row (index in `HomeView::shelves`).
+        #[serde(default)]
+        shelf: Option<u32>,
     },
     /// Fetch a manifest and answer with `Event::InstallPreview`. Nothing is installed yet.
     InstallAddon {
         /// The manifest URL as the user typed it.
         url: String,
+        /// The user says it runs on their machine or LAN: http and private addresses
+        /// are allowed for it.
+        #[serde(default)]
+        local: bool,
     },
     /// Install what a preview showed.
     ConfirmInstall {
@@ -98,6 +106,22 @@ pub enum Command {
     EnableAddon(ProviderId, bool),
     /// New provider priority, first is most preferred.
     ReorderAddons(Vec<ProviderId>),
+    /// Fetch the manifest again now (it is also refreshed every 24 h).
+    RefreshAddon(ProviderId),
+    /// Which resources a provider may receive requests for. `None` allows all.
+    SetAddonScopes {
+        /// The provider.
+        provider: ProviderId,
+        /// Allowed resources.
+        scopes: Option<Vec<ResourceKind>>,
+    },
+    /// Whether the video file hash may be sent to a provider (subtitle matching).
+    SetSendVideoHash {
+        /// The provider.
+        provider: ProviderId,
+        /// Allowed or not.
+        allowed: bool,
+    },
     /// Prepare a stream for the player. Answered with `PlaybackReady` or `PlaybackFailed`.
     PreparePlayback {
         /// A stream from a live `Streams` query.

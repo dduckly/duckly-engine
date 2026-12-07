@@ -40,7 +40,7 @@ pub(crate) fn subscribe_search(
     let timeout = state.cfg.catalog_timeout;
     for entry in state.providers_by_priority() {
         let pid = &entry.descriptor.id;
-        if let Some(reason) = gate(entry) {
+        if let Some(reason) = gate(entry, &ResourceKind::Catalog) {
             plan.push(Plan::Skip(Target::whole(pid), reason));
             continue;
         }
@@ -99,7 +99,7 @@ pub(crate) fn subscribe_home(
     let mut order = Vec::new();
     let timeout = state.cfg.catalog_timeout;
     for entry in state.providers_by_priority() {
-        if gate(entry).is_some() {
+        if gate(entry, &ResourceKind::Catalog).is_some() {
             continue;
         }
         let pid = &entry.descriptor.id;
@@ -168,7 +168,7 @@ pub(crate) fn subscribe_shelf(
             .iter()
             .find(|c| c.catalog_id == spec.catalog_id && c.content_type == spec.content_type)
             .cloned();
-        (gate(entry), catalog)
+        (gate(entry, &ResourceKind::Catalog), catalog)
     });
 
     let target = Target::new(
@@ -234,15 +234,36 @@ pub(crate) fn subscribe_shelf(
     effects
 }
 
-/// Loads the next page of a shelf query.
-pub(crate) fn load_more(state: &mut State, id: QueryId, now: Instant) -> Vec<Effect> {
-    let busy = state.inflight.values().any(|f| f.query == id);
+/// The shelf a `LoadMore` is about: the query's only shelf, or row `index` of a home.
+fn shelf_mut(data: &mut QueryData, index: Option<u32>) -> Option<(Target, &mut Shelf)> {
+    match (data, index) {
+        (QueryData::Shelf { target, shelf }, _) => Some((target.clone(), shelf)),
+        (QueryData::Home { shelves, order }, Some(i)) => {
+            let target = order.get(usize::try_from(i).ok()?)?.clone();
+            let shelf = shelves.get_mut(&target)?;
+            Some((target, shelf))
+        }
+        _ => None,
+    }
+}
+
+/// Loads the next page of a shelf query, or of row `index` of a home query.
+pub(crate) fn load_more(
+    state: &mut State,
+    id: QueryId,
+    index: Option<u32>,
+    now: Instant,
+) -> Vec<Effect> {
     let Some(query) = state.queries.get_mut(&id) else {
         return Vec::new();
     };
-    let QueryData::Shelf { target, shelf } = &mut query.data else {
+    let Some((target, shelf)) = shelf_mut(&mut query.data, index) else {
         return Vec::new();
     };
+    let busy = state
+        .inflight
+        .values()
+        .any(|f| f.query == id && f.target == target);
     let Some(skip) = shelf.next_skip else {
         return Vec::new();
     };
@@ -259,7 +280,6 @@ pub(crate) fn load_more(state: &mut State, id: QueryId, now: Instant) -> Vec<Eff
         catalog_id: shelf.catalog_id.clone(),
         extras,
     };
-    let target = target.clone();
     let timeout = state.cfg.catalog_timeout;
 
     let mut effects = Vec::new();
@@ -274,9 +294,11 @@ pub(crate) fn load_more(state: &mut State, id: QueryId, now: Instant) -> Vec<Eff
         &mut effects,
     );
     if !outcome.is_pending() {
-        if let Some(QueryData::Shelf { shelf, .. }) =
-            state.queries.get_mut(&id).map(|q| &mut q.data)
-        {
+        let shelf = state
+            .queries
+            .get_mut(&id)
+            .and_then(|q| shelf_mut(&mut q.data, index));
+        if let Some((_, shelf)) = shelf {
             shelf.loading_more = false;
         }
     }
@@ -332,6 +354,12 @@ pub(crate) fn on_response(
         }
         (QueryData::Shelf { shelf, .. }, Err(kind)) => {
             shelf.loading_more = false;
+            failed(kind, Some(elapsed))
+        }
+        (QueryData::Home { shelves, .. }, Err(kind)) => {
+            if let Some(shelf) = shelves.get_mut(&flight.target) {
+                shelf.loading_more = false;
+            }
             failed(kind, Some(elapsed))
         }
         (_, Ok(_)) => answered(0, elapsed),

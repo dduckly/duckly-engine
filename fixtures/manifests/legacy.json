@@ -1,0 +1,7 @@
+{ "id": "org.example.legacy", "version": "0.1.0", "name": "Legacy",
+  "resources": ["catalog"], "types": ["movie"],
+  "catalogs": [
+    { "type": "movie", "id": "old", "name": "Old style",
+      "extraSupported": ["search", "genre", "skip"], "extraRequired": ["genre"] },
+    { "type": "movie", "id": "searchy", "extraSupported": ["search"], "extraRequired": ["search"] }
+  ] }

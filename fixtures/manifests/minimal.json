@@ -1,0 +1,2 @@
+{ "id": "org.example.minimal", "version": "0.0.1", "name": "Minimal",
+  "resources": ["stream"], "types": ["movie"] }

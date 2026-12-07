@@ -1,0 +1,8 @@
+{ "metas": [
+  { "id": "tt0000001", "type": "movie", "name": "Fine" },
+  { "id": "tt0000002", "type": "movie" },
+  { "id": "tt0000003", "type": "movie", "name": "Wrong poster type", "poster": 7 },
+  { "id": "tt0000004", "type": "movie", "name": "Bad scheme", "poster": "javascript:alert(1)" },
+  { "name": "No id" },
+  { "id": "tt0000006", "type": "movie", "name": "Unknown field", "someFutureThing": [1, 2] }
+] }

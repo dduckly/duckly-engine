@@ -67,6 +67,8 @@ pub struct Config {
     pub max_size: Option<u64>,
     /// Keep streams this build cannot play out of the main list.
     pub hide_unsupported: bool,
+    /// How often manifests are fetched again.
+    pub refresh_every: Duration,
 }
 
 impl Default for Config {
@@ -87,6 +89,7 @@ impl Default for Config {
             preferred_codec: None,
             max_size: None,
             hide_unsupported: true,
+            refresh_every: Duration::from_secs(24 * 60 * 60),
         }
     }
 }

@@ -64,12 +64,11 @@ fn build_error(error: BuildError) -> ProviderError {
 }
 
 fn payload_error(error: ResponseError) -> ProviderError {
-    ProviderError::new(
-        FailureKind::InvalidPayload {
-            path: "$".to_string(),
-        },
-        error.to_string(),
-    )
+    let path = match &error {
+        ResponseError::MissingField(path) => path.clone(),
+        _ => "$".to_string(),
+    };
+    ProviderError::new(FailureKind::InvalidPayload { path }, error.to_string())
 }
 
 /// Step 1 (pure): which URL and which limits a request needs.

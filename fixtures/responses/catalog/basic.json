@@ -1,0 +1,6 @@
+{ "metas": [
+  { "id": "tt0000001", "type": "movie", "name": "Example Film",
+    "poster": "https://example.invalid/p/1.jpg", "posterShape": "poster", "releaseInfo": "1999" },
+  { "id": "tt0000002", "type": "movie", "name": "Example Film Two", "releaseInfo": "2001" },
+  { "id": "tt0000003", "name": "No Type", "posterShape": "landscape" }
+] }

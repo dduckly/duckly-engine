@@ -214,6 +214,7 @@ dependencies = [
  "duckly-model",
  "duckly-ports",
  "duckly-protocol",
+ "futures",
  "tokio",
 ]
 
@@ -276,6 +277,7 @@ dependencies = [
  "async-trait",
  "duckly-model",
  "duckly-ports",
+ "futures",
  "serde",
  "serde_json",
  "thiserror",

@@ -1,0 +1,8 @@
+{ "subtitles": [
+  { "id": "1", "url": "https://example.invalid/s/1.srt", "lang": "eng" },
+  { "id": "2", "url": "https://example.invalid/s/2.srt", "lang": "Serbian" },
+  { "id": "3", "url": "https://example.invalid/s/3.srt", "lang": "pt-BR" },
+  { "id": "4", "url": "https://example.invalid/s/4.srt" },
+  { "id": "5", "url": "file:///etc/passwd", "lang": "eng" },
+  { "id": "6", "lang": "eng" }
+] }

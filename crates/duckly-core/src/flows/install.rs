@@ -3,13 +3,13 @@
 
 use std::time::Instant;
 
-use duckly_model::{Parsed, ProviderDescriptor, RequestId, ResourceKind, Url};
+use duckly_model::{Parsed, ProviderDescriptor, ProviderId, RequestId, ResourceKind, Url};
 use duckly_ports::{ProviderError, StoreOp};
 use duckly_protocol::{ErrorCode, Event, InstallPreview, Level};
 
 use super::addons::stored;
 use crate::fanout::later;
-use crate::{Effect, PendingInstall, ProviderEntry, State};
+use crate::{Effect, PendingInstall, ProbePurpose, ProviderEntry, State, TimerId};
 
 fn notice(level: Level, message: impl Into<String>) -> Effect {
     Effect::Emit(Event::Notice {
@@ -33,13 +33,21 @@ pub(crate) fn normalize_url(input: &str) -> Result<Url, String> {
     }
 }
 
-pub(crate) fn install(state: &mut State, input: &str) -> Vec<Effect> {
+pub(crate) fn install(state: &mut State, input: &str, local: bool) -> Vec<Effect> {
     match normalize_url(input) {
         Err(message) => vec![notice(Level::Error, message)],
+        Ok(url) if url.scheme() == "http" && !local => vec![notice(
+            Level::Error,
+            "plain http is allowed only for local addons (on your machine or LAN)",
+        )],
         Ok(url) => {
             let req = state.alloc_req();
-            state.probes.insert(req, url.clone());
-            vec![Effect::Probe { req, url }]
+            let purpose = ProbePurpose::Install {
+                url: url.clone(),
+                local,
+            };
+            state.probes.insert(req, purpose);
+            vec![Effect::Probe { req, url, local }]
         }
     }
 }
@@ -101,6 +109,9 @@ fn build_preview(
     if url.scheme() == "http" {
         warnings.push("the connection is not encrypted (http)".to_string());
     }
+    if parsed.value.flags.is_local {
+        warnings.push("marked as local: it may reach your own machine and network".to_string());
+    }
     if desc.flags.adult {
         warnings.push("the addon declares adult content".to_string());
     }
@@ -159,10 +170,21 @@ pub(crate) fn probed(
     result: Result<Parsed<ProviderDescriptor>, ProviderError>,
     now: Instant,
 ) -> Vec<Effect> {
-    let Some(url) = state.probes.remove(&req) else {
-        return Vec::new();
-    };
-    let parsed = match result {
+    match state.probes.remove(&req) {
+        Some(ProbePurpose::Install { url, local }) => preview(state, url, local, result, now),
+        Some(ProbePurpose::Refresh(id)) => refreshed(state, &id, result),
+        None => Vec::new(),
+    }
+}
+
+fn preview(
+    state: &mut State,
+    url: Url,
+    local: bool,
+    result: Result<Parsed<ProviderDescriptor>, ProviderError>,
+    now: Instant,
+) -> Vec<Effect> {
+    let mut parsed = match result {
         Ok(parsed) => parsed,
         Err(error) => {
             // `detail` is redacted by contract; the URL itself is never printed.
@@ -172,6 +194,7 @@ pub(crate) fn probed(
             )];
         }
     };
+    parsed.value.flags.is_local = local;
     state.next_preview = state.next_preview.wrapping_add(1);
     let preview_id = state.next_preview;
     let preview = build_preview(state, preview_id, &url, &parsed);
@@ -206,14 +229,117 @@ pub(crate) fn confirm(state: &mut State, preview_id: u64, now: Instant) -> Vec<E
         transport_url: pending.url.to_string(),
         enabled: true,
         position: u32::try_from(state.providers.len()).unwrap_or(u32::MAX),
+        scopes: None,
     };
     let saved = stored(&entry);
     state.providers.insert(id.clone(), entry);
     state.touch_addons();
-    vec![
+    let mut effects = vec![
         Effect::Persist(StoreOp::UpsertProvider(saved.clone())),
         Effect::RegisterProvider(saved),
         Effect::Emit(Event::AddonInstalled(id)),
+    ];
+    if state.refresh_at.is_none() {
+        effects.extend(arm_refresh(state, now));
+    }
+    effects
+}
+
+// ---- refresh ------------------------------------------------------------------------
+
+/// Schedules the next refresh of all manifests.
+pub(crate) fn arm_refresh(state: &mut State, now: Instant) -> Vec<Effect> {
+    let at = later(now, state.cfg.refresh_every);
+    state.refresh_at = Some(at);
+    vec![Effect::SetTimer {
+        id: TimerId::Refresh,
+        at,
+    }]
+}
+
+fn probe_installed(state: &mut State, id: &ProviderId) -> Vec<Effect> {
+    let Some(entry) = state.providers.get(id) else {
+        return Vec::new();
+    };
+    let Ok(url) = Url::parse(&entry.transport_url) else {
+        return Vec::new();
+    };
+    let local = entry.descriptor.flags.is_local;
+    let req = state.alloc_req();
+    state.probes.insert(req, ProbePurpose::Refresh(id.clone()));
+    vec![Effect::Probe { req, url, local }]
+}
+
+/// `RefreshAddon`: fetch one manifest now.
+pub(crate) fn refresh_one(state: &mut State, id: &ProviderId) -> Vec<Effect> {
+    probe_installed(state, id)
+}
+
+/// The refresh timer fired: fetch every manifest, then schedule the next round.
+pub(crate) fn refresh_all(state: &mut State, now: Instant) -> Vec<Effect> {
+    // A timer from before a reschedule may still arrive; only the current one counts.
+    if state.refresh_at.is_none_or(|at| now < at) {
+        return Vec::new();
+    }
+    let ids: Vec<ProviderId> = state.providers.keys().cloned().collect();
+    let mut effects: Vec<Effect> = ids
+        .iter()
+        .flat_map(|id| probe_installed(state, id))
+        .collect();
+    effects.extend(arm_refresh(state, now));
+    effects
+}
+
+/// A refreshed manifest arrived: apply changes and tell the user what changed.
+fn refreshed(
+    state: &mut State,
+    id: &ProviderId,
+    result: Result<Parsed<ProviderDescriptor>, ProviderError>,
+) -> Vec<Effect> {
+    let Some(entry) = state.providers.get_mut(id) else {
+        return Vec::new();
+    };
+    let warning = |text: String| Effect::Emit(Event::AddonWarning(id.clone(), text));
+    let mut fresh = match result {
+        Ok(parsed) => parsed.value,
+        Err(error) => {
+            return vec![warning(format!(
+                "could not refresh the manifest: {}",
+                error.detail
+            ))];
+        }
+    };
+    // Identity and user choices stay as they are.
+    let old = &entry.descriptor;
+    fresh.id = old.id.clone();
+    fresh.flags.is_local = old.flags.is_local;
+    fresh.flags.send_video_hash = old.flags.send_video_hash;
+    if fresh == *old {
+        return Vec::new();
+    }
+    let mut changes = Vec::new();
+    if fresh.version != old.version {
+        changes.push(format!("version {} -> {}", old.version, fresh.version));
+    }
+    if fresh.capabilities != old.capabilities {
+        changes.push("what it serves changed".to_string());
+    }
+    if fresh.catalogs != old.catalogs {
+        changes.push("catalogs changed".to_string());
+    }
+    if fresh.name != old.name {
+        changes.push(format!("name `{}` -> `{}`", old.name, fresh.name));
+    }
+    if changes.is_empty() {
+        changes.push("details changed".to_string());
+    }
+    entry.descriptor = fresh;
+    let saved = stored(entry);
+    state.touch_addons();
+    vec![
+        Effect::Persist(StoreOp::UpsertProvider(saved.clone())),
+        Effect::RegisterProvider(saved),
+        warning(format!("updated: {}", changes.join(", "))),
     ]
 }
 

@@ -1,0 +1,4 @@
+{ "id": "org.example.anime", "version": "2.0.0", "name": "Anime",
+  "resources": [ "catalog", { "name": "stream", "types": ["anime"], "idPrefixes": ["kitsu:"] } ],
+  "types": ["anime"],
+  "catalogs": [ { "type": "anime", "id": "popular", "name": "Popular" } ] }

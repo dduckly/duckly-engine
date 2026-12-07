@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use duckly_model::{ProviderId, QueryId};
+use duckly_model::{ProviderId, QueryId, ResourceKind};
 use duckly_ports::{StoreOp, StoreSnapshot, StoredProvider};
 use duckly_protocol::QueryKind;
 
@@ -22,7 +22,43 @@ pub(crate) fn stored(entry: &ProviderEntry) -> StoredProvider {
         transport_url: entry.transport_url.clone(),
         enabled: entry.enabled,
         position: entry.position,
+        scopes: entry.scopes.clone(),
     }
+}
+
+fn save(state: &mut State, id: &ProviderId) -> Vec<Effect> {
+    let Some(entry) = state.providers.get(id) else {
+        return Vec::new();
+    };
+    let saved = stored(entry);
+    state.touch_addons();
+    vec![Effect::Persist(StoreOp::UpsertProvider(saved))]
+}
+
+/// Which resources a provider may receive; `None` allows all.
+pub(crate) fn set_scopes(
+    state: &mut State,
+    id: &ProviderId,
+    scopes: Option<Vec<ResourceKind>>,
+) -> Vec<Effect> {
+    let Some(entry) = state.providers.get_mut(id) else {
+        return Vec::new();
+    };
+    entry.scopes = scopes;
+    save(state, id)
+}
+
+/// Whether the video file hash may go to a provider.
+pub(crate) fn set_send_video_hash(
+    state: &mut State,
+    id: &ProviderId,
+    allowed: bool,
+) -> Vec<Effect> {
+    let Some(entry) = state.providers.get_mut(id) else {
+        return Vec::new();
+    };
+    entry.descriptor.flags.send_video_hash = allowed;
+    save(state, id)
 }
 
 pub(crate) fn remove(state: &mut State, id: &ProviderId) -> Vec<Effect> {
@@ -70,7 +106,7 @@ pub(crate) fn reorder(state: &mut State, order: Vec<ProviderId>) -> Vec<Effect> 
 }
 
 /// Startup: take over saved providers, progress and memory.
-pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, _now: Instant) -> Vec<Effect> {
+pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     for saved in snapshot.providers {
         effects.push(Effect::RegisterProvider(saved.clone()));
@@ -81,6 +117,7 @@ pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, _now: Instant) 
                 transport_url: saved.transport_url,
                 enabled: saved.enabled,
                 position: saved.position,
+                scopes: saved.scopes,
             },
         );
     }
@@ -89,5 +126,8 @@ pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, _now: Instant) 
     }
     state.memory = snapshot.memory;
     state.touch_addons();
+    if !state.providers.is_empty() {
+        effects.extend(super::install::arm_refresh(state, now));
+    }
     effects
 }

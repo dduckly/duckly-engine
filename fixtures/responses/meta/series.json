@@ -1,0 +1,14 @@
+{ "meta": {
+  "id": "tt0000002", "type": "series", "name": "Example Show",
+  "description": "A show.", "imdbRating": "8.1", "genres": ["Drama"],
+  "director": ["A. Director"], "cast": ["A. Actor", "B. Actor"],
+  "released": "2001-09-22T00:00:00.000Z",
+  "behaviorHints": { "defaultVideoId": "tt0000002:1:1" },
+  "videos": [
+    { "id": "tt0000002:1:1", "title": "Pilot", "season": 1, "episode": 1,
+      "released": "2001-09-22T00:00:00.000Z" },
+    { "id": "tt0000002:1:2", "title": "Second", "season": "1", "episode": "2",
+      "released": "2001-09-29" },
+    { "id": "tt0000002:1:3", "title": "Bad date", "season": 1, "episode": 3, "released": "soon" },
+    { "title": "No id" }
+  ] } }

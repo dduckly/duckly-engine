@@ -1,0 +1,5 @@
+{ "id": "org.example.genres", "version": "1.0.0", "name": "Genres",
+  "resources": ["catalog"], "types": ["movie"],
+  "catalogs": [ { "type": "movie", "id": "by-genre", "name": "By genre",
+                  "extra": [ { "name": "genre", "isRequired": true, "options": ["Drama", "Comedy"] },
+                             { "name": "skip" } ] } ] }

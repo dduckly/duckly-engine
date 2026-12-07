@@ -1,0 +1,29 @@
+{
+  "id": "org.example.addon",
+  "version": "1.0.0",
+  "name": "Example Addon",
+  "description": "Synthetic example",
+  "resources": [
+    "catalog",
+    "meta",
+    { "name": "stream",    "types": ["movie", "series"], "idPrefixes": ["tt"] },
+    { "name": "subtitles", "types": ["movie"],           "idPrefixes": ["tt"] }
+  ],
+  "types": ["movie", "series"],
+  "idPrefixes": ["tt"],
+  "catalogs": [
+    { "type": "movie", "id": "top", "name": "Top Movies",
+      "extra": [
+        { "name": "search", "isRequired": false },
+        { "name": "genre",  "isRequired": false, "options": ["Drama", "Comedy"] },
+        { "name": "skip" }
+      ] },
+    { "type": "series", "id": "search-only", "name": "Series search",
+      "extra": [ { "name": "search", "isRequired": true } ] }
+  ],
+  "addonCatalogs": [],
+  "logo": "https://example.invalid/logo.png",
+  "background": "https://example.invalid/bg.jpg",
+  "contactEmail": "dev@example.invalid",
+  "behaviorHints": { "configurable": false, "configurationRequired": false, "adult": false, "p2p": false }
+}

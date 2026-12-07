@@ -13,6 +13,29 @@ pub enum ResponseError {
     /// Not JSON, or a required top-level key (e.g. `metas`) is missing.
     #[error("invalid payload: {0}")]
     InvalidPayload(#[from] serde_json::Error),
+    /// A field the whole answer depends on is missing or unusable.
+    #[error("invalid payload: `{0}` is missing or not text")]
+    MissingField(String),
+}
+
+/// Text from a field that should be a string. Addons sometimes send numbers
+/// (`"releaseInfo": 1999`, `"name": 1917`), so those are accepted too. Anything else is
+/// a warning and the field is left out; the item itself survives.
+pub(crate) fn text(raw: Option<Value>, path: &str, warnings: &mut Vec<Warning>) -> Option<String> {
+    match raw? {
+        Value::Null => None,
+        Value::String(s) => Some(s),
+        Value::Number(n) => Some(n.to_string()),
+        other => {
+            let kind = match other {
+                Value::Bool(_) => "a boolean",
+                Value::Array(_) => "a list",
+                _ => "an object",
+            };
+            warnings.push(Warning::new(path, format!("expected text, got {kind}")));
+            None
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -23,13 +46,13 @@ struct RawCatalog {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawPreview {
-    id: String,
+    id: Option<Value>,
     #[serde(rename = "type")]
-    content_type: Option<String>,
-    name: String,
-    poster: Option<String>,
-    poster_shape: Option<String>,
-    release_info: Option<String>,
+    content_type: Option<Value>,
+    name: Option<Value>,
+    poster: Option<Value>,
+    poster_shape: Option<Value>,
+    release_info: Option<Value>,
 }
 
 /// Temporary stand-in for `UrlVetter`: only http and https images are accepted.
@@ -84,20 +107,36 @@ pub fn parse_catalog(
                 continue;
             }
         };
+        // `id` and `name` are what make an item; without them it is skipped.
+        let id = text(item.id, &format!("{path}.id"), &mut warnings);
+        let name = text(item.name, &format!("{path}.name"), &mut warnings);
+        let (Some(id), Some(name)) = (id, name) else {
+            warnings.push(Warning::new(path, "missing `id` or `name`, item skipped"));
+            continue;
+        };
 
-        let poster = image_url(item.poster, &format!("{path}.poster"), &mut warnings);
-        let content_type = item
-            .content_type
-            .as_deref()
+        let poster_text = text(item.poster, &format!("{path}.poster"), &mut warnings);
+        let poster = image_url(poster_text, &format!("{path}.poster"), &mut warnings);
+        let shape = text(
+            item.poster_shape,
+            &format!("{path}.posterShape"),
+            &mut warnings,
+        );
+        let year_text = text(
+            item.release_info,
+            &format!("{path}.releaseInfo"),
+            &mut warnings,
+        );
+        let content_type = text(item.content_type, &format!("{path}.type"), &mut warnings)
             .map(ContentType::new)
             .unwrap_or_else(|| fallback_type.clone());
 
         items.push(MediaPreview {
-            media: MediaRef::new(content_type, item.id),
-            title: item.name,
+            media: MediaRef::new(content_type, id),
+            title: name,
             poster,
-            poster_shape: poster_shape(item.poster_shape.as_deref()),
-            year_text: item.release_info,
+            poster_shape: poster_shape(shape.as_deref()),
+            year_text,
             provider: provider.clone(),
         });
     }

@@ -11,6 +11,7 @@ duckly-core = { path = "../duckly-core" }
 duckly-model = { path = "../duckly-model" }
 duckly-ports = { path = "../duckly-ports" }
 duckly-protocol = { path = "../duckly-protocol" }
+futures = "0.3.34"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]

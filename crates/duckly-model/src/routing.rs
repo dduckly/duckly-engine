@@ -86,3 +86,107 @@ pub fn eligible(
 
     Eligibility::NotEligible(reason.unwrap_or(NotEligibleReason::NoSuchResource))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ProviderFlags, ProviderId, ProviderKind};
+
+    fn cap(resource: ResourceKind, types: &[&str], prefixes: Option<&[&str]>) -> Capability {
+        Capability {
+            resource,
+            types: types.iter().map(|t| ContentType::new(*t)).collect(),
+            id_prefixes: prefixes.map(|p| p.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    fn desc(capabilities: Vec<Capability>) -> ProviderDescriptor {
+        ProviderDescriptor {
+            id: ProviderId::new("p"),
+            name: "p".to_string(),
+            version: "1".to_string(),
+            kind: ProviderKind::StremioAddon,
+            capabilities,
+            catalogs: Vec::new(),
+            flags: ProviderFlags::default(),
+        }
+    }
+
+    #[test]
+    fn table() {
+        use NotEligibleReason::{NoSuchResource, PrefixMismatch, TypeMismatch};
+        let d = desc(vec![
+            cap(ResourceKind::Catalog, &["movie"], Some(&["tt"])),
+            cap(ResourceKind::Stream, &["movie"], Some(&["tt"])),
+            cap(ResourceKind::Stream, &["series"], Some(&["kitsu:"])),
+            cap(ResourceKind::Meta, &["movie"], Some(&[])),
+        ]);
+        let cases: [(ResourceKind, &str, &str, Eligibility); 9] = [
+            (ResourceKind::Stream, "movie", "tt1", Eligibility::Eligible),
+            (
+                ResourceKind::Stream,
+                "series",
+                "kitsu:5",
+                Eligibility::Eligible,
+            ),
+            (
+                ResourceKind::Stream,
+                "movie",
+                "kitsu:5",
+                Eligibility::NotEligible(PrefixMismatch),
+            ),
+            (
+                ResourceKind::Stream,
+                "series",
+                "tt1",
+                Eligibility::NotEligible(PrefixMismatch),
+            ),
+            (
+                ResourceKind::Stream,
+                "tv",
+                "tt1",
+                Eligibility::NotEligible(TypeMismatch),
+            ),
+            (ResourceKind::Catalog, "movie", "top", Eligibility::Eligible),
+            (
+                ResourceKind::Meta,
+                "movie",
+                "anything",
+                Eligibility::Eligible,
+            ),
+            (
+                ResourceKind::Subtitles,
+                "movie",
+                "tt1",
+                Eligibility::NotEligible(NoSuchResource),
+            ),
+            (
+                ResourceKind::Stream,
+                "movie",
+                "",
+                Eligibility::NotEligible(PrefixMismatch),
+            ),
+        ];
+        for (res, ty, id, want) in cases {
+            assert_eq!(
+                eligible(&d, &res, &ContentType::new(ty), id),
+                want,
+                "{res:?} {ty} {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_capabilities_means_no_such_resource() {
+        let got = eligible(
+            &desc(vec![]),
+            &ResourceKind::Meta,
+            &ContentType::movie(),
+            "tt1",
+        );
+        assert_eq!(
+            got,
+            Eligibility::NotEligible(NotEligibleReason::NoSuchResource)
+        );
+    }
+}

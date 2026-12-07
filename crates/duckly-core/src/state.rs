@@ -8,7 +8,7 @@ use duckly_model::{
     QueryId, RequestId, ResourceKind, StreamCandidate, SubtitleCandidate, Url, VideoRef,
 };
 use duckly_ports::{Progress, StreamMemory};
-use duckly_protocol::{AddonOutcome, QueryKind};
+use duckly_protocol::{AddonOutcome, QueryKind, SkipReason};
 
 use crate::{Config, Health, Scheduler};
 
@@ -23,6 +23,35 @@ pub struct ProviderEntry {
     pub enabled: bool,
     /// Priority, 0 is first.
     pub position: u32,
+    /// Resources it may receive; `None` is all.
+    pub scopes: Option<Vec<ResourceKind>>,
+}
+
+impl ProviderEntry {
+    /// Why it must not be asked for `resource`, if anything.
+    pub fn gate(&self, resource: &ResourceKind) -> Option<SkipReason> {
+        if !self.enabled {
+            return Some(SkipReason::Disabled);
+        }
+        match &self.scopes {
+            Some(allowed) if !allowed.contains(resource) => Some(SkipReason::Policy),
+            _ => None,
+        }
+    }
+}
+
+/// Why a manifest is being fetched.
+#[derive(Debug, Clone)]
+pub enum ProbePurpose {
+    /// The user wants to install it.
+    Install {
+        /// Manifest URL (a secret).
+        url: Url,
+        /// Runs on the user's machine or LAN.
+        local: bool,
+    },
+    /// Periodic or manual refresh of an installed provider.
+    Refresh(ProviderId),
 }
 
 /// One unit of work inside a query: a provider, and which part of it.
@@ -177,6 +206,13 @@ pub struct PendingInstall {
     pub errors: Vec<String>,
 }
 
+impl PendingInstall {
+    /// Whether the user marked it as local.
+    pub fn local(&self) -> bool {
+        self.descriptor.flags.is_local
+    }
+}
+
 /// A playback waiting for its resolver.
 #[derive(Debug, Clone)]
 pub struct PendingPlay {
@@ -219,7 +255,7 @@ pub struct State {
     /// Per-provider concurrency limit.
     pub sched: Scheduler,
     /// Manifest probes waiting for `Msg::Probed`.
-    pub probes: HashMap<RequestId, Url>,
+    pub probes: HashMap<RequestId, ProbePurpose>,
     /// Install previews waiting for confirmation.
     pub previews: BTreeMap<u64, PendingInstall>,
     /// Playbacks waiting for `Msg::Resolved`.
@@ -230,6 +266,8 @@ pub struct State {
     pub progress: BTreeMap<VideoRef, Progress>,
     /// Streams that played, latest last.
     pub memory: Vec<StreamMemory>,
+    /// When manifests are fetched again; `None` while nothing is installed.
+    pub refresh_at: Option<Instant>,
     /// Queries changed by the last `update` call (so only their views are rebuilt).
     pub touched: BTreeSet<QueryId>,
 }
@@ -254,6 +292,7 @@ impl State {
                 transport_url: transport_url.to_string(),
                 enabled: true,
                 position,
+                scopes: None,
             },
         );
     }

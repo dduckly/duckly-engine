@@ -69,6 +69,7 @@ fn shelf_view(target: &Target, shelf: &Shelf, query: &Query) -> ShelfView {
     };
     ShelfView {
         title: shelf.title.clone(),
+        content_type: shelf.content_type.clone(),
         provider: target.provider.clone(),
         state,
         next_skip: shelf.next_skip,
@@ -86,6 +87,9 @@ fn addons_view(state: &State, now: Instant) -> AddonsView {
             version: entry.descriptor.version.clone(),
             enabled: entry.enabled,
             position: entry.position,
+            local: entry.descriptor.flags.is_local,
+            scopes: entry.scopes.clone(),
+            send_video_hash: entry.descriptor.flags.send_video_hash,
             health: state
                 .health
                 .get(&entry.descriptor.id)

@@ -1,7 +1,7 @@
 //! The persistence port. Writes are described as `StoreOp` values by the core.
 
 use async_trait::async_trait;
-use duckly_model::{ProviderDescriptor, ProviderId, StreamId, VideoRef};
+use duckly_model::{ProviderDescriptor, ProviderId, ResourceKind, StreamId, VideoRef};
 
 /// An installed provider as it is saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +14,8 @@ pub struct StoredProvider {
     pub enabled: bool,
     /// Priority, 0 is first.
     pub position: u32,
+    /// Resources it may receive; `None` is all.
+    pub scopes: Option<Vec<ResourceKind>>,
 }
 
 /// How far a video was watched.

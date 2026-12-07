@@ -156,11 +156,11 @@ impl Actor {
                     task.abort();
                 }
             }
-            Effect::Probe { req, url } => {
+            Effect::Probe { req, url, local } => {
                 let tx = self.internal.clone();
                 let factory = self.factory.clone();
                 let task = tokio::spawn(async move {
-                    let result = factory.probe(&url).await;
+                    let result = factory.probe(&url, local).await;
                     let _ = tx.send(Msg::Probed { req, result });
                 });
                 self.tasks.insert(req, task.abort_handle());

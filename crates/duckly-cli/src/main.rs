@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! duckly-cli [--data DIR | --memory] <command>
-//!   addon add <manifest-url> [--yes]
+//!   addon add <manifest-url> [--yes] [--local]
 //!   addon list
 //!   addon remove <provider-id>
+//!   addon refresh <provider-id>
+//!   addon scope <provider-id> all|catalog,meta,stream,subtitles
+//!   addon hash <provider-id> on|off
+//!   home
 //!   search <text...>
 //!   meta <movie|series> <id>
 //!   streams <movie|series> <video-id>
@@ -16,14 +20,21 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use duckly::model::{ContentType, MediaRef, ProviderId, VideoRef};
+use duckly::model::{ContentType, MediaRef, ProviderId, ResourceKind, VideoRef};
 use duckly::protocol::{Command, Loadable, View};
 use duckly::{EngineHandle, Options, Playback, Subscription};
 
 const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
-  addon add <manifest-url> [--yes]   install an addon (shows a preview first)
-  addon list                         installed addons and their health
+  addon add <manifest-url> [--yes] [--local]
+                                     install an addon (shows a preview first);
+                                     --local: it runs on this machine or LAN (http ok)
+  addon list                         installed addons, settings and health
   addon remove <provider-id>         uninstall
+  addon refresh <provider-id>        fetch its manifest again now
+  addon scope <provider-id> all|catalog,meta,stream,subtitles
+                                     which requests it may receive
+  addon hash <provider-id> on|off    may it receive the video file hash
+  home                               the first items of every feed
   search <text...>                   search every addon
   meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
   streams <movie|series> <video-id>  ranked streams, e.g. `streams series tt0000002:1:1`
@@ -50,8 +61,12 @@ fn confirm(question: &str) -> bool {
     read && matches!(line.trim(), "y" | "Y" | "yes")
 }
 
-async fn addon_add(h: &EngineHandle, url: &str, yes: bool) -> Res {
-    let preview = h.install_addon(url).await?;
+async fn addon_add(h: &EngineHandle, url: &str, yes: bool, local: bool) -> Res {
+    let preview = if local {
+        h.install_local_addon(url).await?
+    } else {
+        h.install_addon(url).await?
+    };
     println!(
         "{} v{}  ({})",
         preview.name, preview.version, preview.domain
@@ -90,8 +105,27 @@ async fn addon_list(h: &EngineHandle) -> Res {
     }
     for p in &v.providers {
         let on = if p.enabled { "on " } else { "off" };
+        let mut notes = Vec::new();
+        if p.local {
+            notes.push("local".to_string());
+        }
+        if let Some(scopes) = &p.scopes {
+            let names: Vec<String> = scopes
+                .iter()
+                .map(|r| format!("{r:?}").to_lowercase())
+                .collect();
+            notes.push(format!("only {}", names.join(",")));
+        }
+        if p.send_video_hash {
+            notes.push("gets file hash".to_string());
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("  [{}]", notes.join("; "))
+        };
         println!(
-            "{on} {:<18} {} v{}  {:?}",
+            "{on} {:<18} {} v{}  {:?}{notes}",
             p.id.as_str(),
             p.name,
             p.version,
@@ -106,6 +140,55 @@ async fn addon_list(h: &EngineHandle) -> Res {
             w.prefix,
             ids.join(", ")
         );
+    }
+    Ok(())
+}
+
+fn parse_scopes(text: &str) -> Result<Option<Vec<ResourceKind>>, Box<dyn Error>> {
+    if text == "all" {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for name in text.split(',') {
+        out.push(match name.trim() {
+            "catalog" => ResourceKind::Catalog,
+            "meta" => ResourceKind::Meta,
+            "stream" => ResourceKind::Stream,
+            "subtitles" => ResourceKind::Subtitles,
+            other => return Err(format!("unknown resource `{other}`").into()),
+        });
+    }
+    Ok(Some(out))
+}
+
+async fn home(h: &EngineHandle) -> Res {
+    let mut sub = h.home();
+    let loaded = |v: &View| matches!(v, View::Home(home) if home.shelves.iter().all(|s| !matches!(s.state, Loadable::Loading | Loadable::Idle)));
+    let view = settle(&mut sub, loaded).await;
+    let Some(View::Home(v)) = view.as_deref() else {
+        return Ok(());
+    };
+    if v.shelves.is_empty() {
+        println!("no feeds: install an addon with catalogs first");
+    }
+    for shelf in &v.shelves {
+        println!(
+            "{} · {}  [{}]",
+            shelf.title, shelf.content_type, shelf.provider
+        );
+        match &shelf.state {
+            Loadable::Ready(items) => {
+                for item in items.iter().take(5) {
+                    let year = item.year_text.as_deref().unwrap_or("");
+                    println!("  {:<14} {} {year}", item.media.id, item.title);
+                }
+                if items.len() > 5 || shelf.next_skip.is_some() {
+                    println!("  …");
+                }
+            }
+            Loadable::Failed(e) => println!("  failed: {}", e.message),
+            _ => println!("  (no answer)"),
+        }
     }
     Ok(())
 }
@@ -281,7 +364,8 @@ async fn run() -> Res {
         options.data_dir = Some(PathBuf::from(args.remove(0)));
     }
     let yes = args.iter().any(|a| a == "--yes");
-    args.retain(|a| a != "--yes");
+    let local = args.iter().any(|a| a == "--local");
+    args.retain(|a| a != "--yes" && a != "--local");
 
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     if words.is_empty() || words == ["help"] || words == ["--help"] {
@@ -292,7 +376,26 @@ async fn run() -> Res {
     let engine = duckly::start(options).await?;
     let h = engine.handle();
     let result = match words.as_slice() {
-        ["addon", "add", url] => addon_add(&h, url, yes).await,
+        ["addon", "add", url] => addon_add(&h, url, yes, local).await,
+        ["addon", "refresh", id] => h
+            .dispatch(Command::RefreshAddon(ProviderId::new(*id)))
+            .await
+            .map_err(Into::into),
+        ["addon", "scope", id, scopes] => {
+            let cmd = Command::SetAddonScopes {
+                provider: ProviderId::new(*id),
+                scopes: parse_scopes(scopes)?,
+            };
+            h.dispatch(cmd).await.map_err(Into::into)
+        }
+        ["addon", "hash", id, on @ ("on" | "off")] => {
+            let cmd = Command::SetSendVideoHash {
+                provider: ProviderId::new(*id),
+                allowed: *on == "on",
+            };
+            h.dispatch(cmd).await.map_err(Into::into)
+        }
+        ["home"] => home(&h).await,
         ["addon", "list"] => addon_list(&h).await,
         ["addon", "remove", id] => h
             .dispatch(Command::RemoveAddon(ProviderId::new(*id)))

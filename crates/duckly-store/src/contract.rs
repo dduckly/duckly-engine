@@ -22,6 +22,7 @@ fn provider(id: &str, position: u32) -> StoredProvider {
         transport_url: format!("https://{id}.example.invalid/token/manifest.json"),
         enabled: true,
         position,
+        scopes: None,
     }
 }
 
@@ -63,6 +64,19 @@ fn contract(store: &dyn Store) {
     );
     assert_eq!(ids(store), [("b".into(), 0, true), ("a".into(), 1, false)]);
 
+    let mut scoped = provider("b", 0);
+    scoped.scopes = Some(vec![duckly_model::ResourceKind::Catalog]);
+    apply(store, StoreOp::UpsertProvider(scoped));
+    let snapshot = block_on(store.load_snapshot()).expect("load");
+    let b = snapshot
+        .providers
+        .iter()
+        .find(|p| p.descriptor.id.as_str() == "b");
+    assert_eq!(
+        b.and_then(|p| p.scopes.clone()),
+        Some(vec![duckly_model::ResourceKind::Catalog]),
+        "scopes round-trip"
+    );
     apply(store, StoreOp::RemoveProvider(ProviderId::new("b")));
     assert_eq!(ids(store), [("a".into(), 1, false)]);
     let saved = block_on(store.load_snapshot()).expect("load");
@@ -161,4 +175,26 @@ fn memory_is_capped() {
     let memory = block_on(store.load_snapshot()).expect("load").memory;
     assert_eq!(memory.len(), crate::MEMORY_LIMIT);
     assert_eq!(memory.first().map(|m| m.stream.as_str()), Some("s5"));
+}
+
+#[test]
+fn a_version_1_database_is_upgraded_in_place() {
+    // A database as release 0.1 left it: schema step 1 and one provider.
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    conn.execute_batch(include_str!("contract_v1_schema.sql"))
+        .expect("v1 schema");
+    let descriptor = serde_json::to_string(&provider("old", 0).descriptor).expect("json");
+    conn.execute(
+        "INSERT INTO providers (id, descriptor, transport_url, enabled, position) \
+         VALUES ('old', ?1, 'https://x.invalid/manifest.json', 1, 0)",
+        [descriptor],
+    )
+    .expect("insert");
+
+    let store = SqliteStore::from_connection(conn).expect("migrates");
+    let steps = i64::try_from(crate::sqlite::STEPS).expect("small");
+    assert_eq!(crate::sqlite::schema_version(&store), Some(steps));
+    let snapshot = block_on(store.load_snapshot()).expect("load");
+    let old = snapshot.providers.first().expect("the old row survived");
+    assert_eq!(old.scopes, None, "a new column starts as `all resources`");
 }

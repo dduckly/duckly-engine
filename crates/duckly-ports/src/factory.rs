@@ -12,8 +12,13 @@ use crate::{Provider, ProviderError, StoredProvider};
 /// One implementation per kind of source (Stremio today).
 #[async_trait]
 pub trait ProviderFactory: Send + Sync {
-    /// Fetches and parses the manifest at `url` (install step 2).
-    async fn probe(&self, url: &Url) -> Result<Parsed<ProviderDescriptor>, ProviderError>;
+    /// Fetches and parses the manifest at `url` (install step 2). `local` allows http and
+    /// private addresses, for addons the user marked as running on their machine or LAN.
+    async fn probe(
+        &self,
+        url: &Url,
+        local: bool,
+    ) -> Result<Parsed<ProviderDescriptor>, ProviderError>;
     /// Builds the live provider for a stored one.
     fn build(&self, stored: &StoredProvider) -> Result<Arc<dyn Provider>, ProviderError>;
 }

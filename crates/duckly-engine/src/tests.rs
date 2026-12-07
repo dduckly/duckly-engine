@@ -107,14 +107,20 @@ struct FakeFactory {
 
 #[async_trait]
 impl ProviderFactory for FakeFactory {
-    async fn probe(&self, url: &Url) -> Result<Parsed<ProviderDescriptor>, ProviderError> {
+    async fn probe(
+        &self,
+        url: &Url,
+        local: bool,
+    ) -> Result<Parsed<ProviderDescriptor>, ProviderError> {
         let name = url
             .host_str()
             .unwrap_or("x")
             .split('.')
             .next()
             .unwrap_or("x");
-        Ok(Parsed::clean(descriptor(&format!("stremio:{name}"))))
+        let mut d = descriptor(&format!("stremio:{name}"));
+        d.flags.is_local = local;
+        Ok(Parsed::clean(d))
     }
 
     fn build(&self, stored: &StoredProvider) -> Result<Arc<dyn Provider>, ProviderError> {
@@ -153,6 +159,7 @@ fn stored(id: &str, position: u32) -> StoredProvider {
         transport_url: format!("https://{id}.example.invalid/manifest.json"),
         enabled: true,
         position,
+        scopes: None,
     }
 }
 
@@ -389,4 +396,50 @@ async fn traced_records_redacted_events() {
         ["empty", "failed HttpStatus(502)"],
         "capacity 2 keeps the last two"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_is_a_stream() {
+    use futures::StreamExt;
+    let (engine, handle, _, _) = engine(&["stremio:a"]).await;
+    let mut stream = Box::pin(handle.search("film").into_stream());
+    let mut complete = None;
+    while let Some(view) = stream.next().await {
+        if matches!(view.as_ref(), View::Search(s) if s.complete) {
+            complete = Some(view);
+            break;
+        }
+    }
+    let view = complete.expect("a complete view arrives on the stream");
+    assert!(matches!(
+        outcome(&view, "stremio:a"),
+        Some(AddonOutcome::Ok { .. })
+    ));
+    engine.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_install_is_marked_and_shown() {
+    let (engine, handle, _, _) = engine(&[]).await;
+    let preview = handle
+        .install_local_addon("http://nas.example.invalid:7000/manifest.json")
+        .await
+        .expect("a preview");
+    assert!(preview.warnings.iter().any(|w| w.contains("local")));
+    handle.confirm_install(&preview).await.expect("installed");
+    let mut addons = handle.addons();
+    let view = addons
+        .wait_until(|v| matches!(v, View::Addons(a) if !a.providers.is_empty()))
+        .await
+        .expect("addons view");
+    let View::Addons(a) = view.as_ref() else {
+        panic!()
+    };
+    assert_eq!(a.providers.first().map(|p| p.local), Some(true));
+
+    let remote_http = handle
+        .install_addon("http://nas.example.invalid:7000/manifest.json")
+        .await;
+    assert!(remote_http.is_err(), "plain http needs the local flag");
+    engine.shutdown().await;
 }

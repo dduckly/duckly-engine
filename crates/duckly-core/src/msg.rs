@@ -16,6 +16,8 @@ pub enum TimerId {
     Deadline(QueryId),
     /// A meta query asks the next provider (the number is the attempt).
     Hedge(QueryId, u32),
+    /// Time to fetch all manifests again.
+    Refresh,
 }
 
 /// Something that happened.
@@ -86,6 +88,8 @@ pub enum Effect {
         req: RequestId,
         /// Manifest URL (a secret).
         url: Url,
+        /// The addon runs on the user's machine or LAN.
+        local: bool,
     },
     /// Turn a stream source into a playable target; answer with `Msg::Resolved`.
     Resolve {

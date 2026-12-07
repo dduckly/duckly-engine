@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use duckly_model::{
-    FailureKind, MediaDetails, MediaPreview, MediaRef, NotEligibleReason, ProviderId,
-    StreamCandidate, SubtitleCandidate, Unsupported, Url,
+    ContentType, FailureKind, MediaDetails, MediaPreview, MediaRef, NotEligibleReason, ProviderId,
+    ResourceKind, StreamCandidate, SubtitleCandidate, Unsupported, Url,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,8 @@ pub enum SkipReason {
     Disabled,
     /// It failed too often lately; it is rested for a while.
     CircuitOpen,
+    /// The user did not allow this provider to receive this kind of request.
+    Policy,
 }
 
 /// What happened with one provider target. Empty, Failed and Skipped are different things.
@@ -120,6 +122,8 @@ pub struct SearchView {
 pub struct ShelfView {
     /// Row title.
     pub title: String,
+    /// Content type of the catalog (`movie`, `series`, …); titles alone repeat across types.
+    pub content_type: ContentType,
     /// The provider.
     pub provider: ProviderId,
     /// Items loaded so far.
@@ -232,6 +236,12 @@ pub struct AddonView {
     pub enabled: bool,
     /// Priority, 0 is first.
     pub position: u32,
+    /// Runs on the user's machine or LAN.
+    pub local: bool,
+    /// Resources it may receive; `None` is all.
+    pub scopes: Option<Vec<ResourceKind>>,
+    /// May receive the video file hash.
+    pub send_video_hash: bool,
     /// How it is doing.
     pub health: HealthView,
 }

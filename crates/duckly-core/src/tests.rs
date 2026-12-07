@@ -17,6 +17,7 @@ use duckly_protocol::{
 };
 
 use crate::{BreakerState, CallResult, Effect, Msg, State, TimerId, update, view};
+use duckly_protocol::Level;
 
 type Answer = Result<Parsed<ProviderResponse>, ProviderError>;
 
@@ -450,7 +451,10 @@ fn pagination_moves_skip_and_stops_at_an_empty_page() {
     let View::Shelf(v) = h.view(1) else { panic!() };
     assert_eq!(v.next_skip, Some(2));
 
-    let fx = h.send(Command::LoadMore { id: QueryId(1) });
+    let fx = h.send(Command::LoadMore {
+        id: QueryId(1),
+        shelf: None,
+    });
     let (req, _, request) = fetches(&fx).into_iter().next().expect("next page");
     let ProviderRequest::Catalog { extras, .. } = request else {
         panic!()
@@ -461,7 +465,13 @@ fn pagination_moves_skip_and_stops_at_an_empty_page() {
     let View::Shelf(v) = h.view(1) else { panic!() };
     assert_eq!(v.next_skip, None);
     assert!(matches!(v.state, Loadable::Ready(ref items) if items.len() == 2));
-    assert!(fetches(&h.send(Command::LoadMore { id: QueryId(1) })).is_empty());
+    assert!(
+        fetches(&h.send(Command::LoadMore {
+            id: QueryId(1),
+            shelf: None
+        }))
+        .is_empty()
+    );
 }
 
 #[test]
@@ -775,8 +785,9 @@ fn subtitle_hash_only_goes_to_allowed_providers() {
 fn install(h: &mut Harness, id: &str) -> Option<duckly_protocol::InstallPreview> {
     let fx = h.send(Command::InstallAddon {
         url: format!(" stremio://{id}.example.invalid/manifest.json#x "),
+        local: false,
     });
-    let Some(Effect::Probe { req, url }) = fx.first().cloned() else {
+    let Some(Effect::Probe { req, url, .. }) = fx.first().cloned() else {
         return None;
     };
     assert_eq!(url.scheme(), "https");
@@ -855,4 +866,165 @@ fn replaying_the_same_messages_gives_the_same_result() {
             .collect::<String>()
     };
     assert_eq!(strip(&a), strip(&b));
+}
+
+// ---- scopes, refresh, home paging, local installs -----------------------------------
+
+#[test]
+fn scopes_skip_with_policy_and_are_saved() {
+    let mut h = Harness::new().with(full("a")).with(full("b"));
+    let fx = h.send(Command::SetAddonScopes {
+        provider: ProviderId::new("b"),
+        scopes: Some(vec![ResourceKind::Catalog]),
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Persist(StoreOp::UpsertProvider(p))) if p.scopes == Some(vec![ResourceKind::Catalog])
+    ));
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    assert_eq!(fetches(&fx).len(), 1, "b may not receive stream requests");
+    assert_eq!(
+        outcome_of(&h.view(1), "b"),
+        AddonOutcome::Skipped(SkipReason::Policy)
+    );
+}
+
+#[test]
+fn hash_permission_can_be_changed() {
+    let mut h = Harness::new().with(full("a"));
+    let hints = duckly_model::SubtitleHints {
+        video_hash: Some("abc".to_string()),
+        video_size: None,
+        filename: None,
+    };
+    let kind = || QueryKind::Subtitles {
+        video: video(),
+        hints: hints.clone(),
+    };
+    let sent_hash = |fx: &[Effect]| {
+        fetches(fx).into_iter().any(|(_, _, r)| {
+            matches!(r, ProviderRequest::Subtitles { hints, .. } if hints.video_hash.is_some())
+        })
+    };
+    let fx = h.send(subscribe(1, kind()));
+    assert!(!sent_hash(&fx), "off by default");
+    h.send(Command::SetSendVideoHash {
+        provider: ProviderId::new("a"),
+        allowed: true,
+    });
+    let fx = h.send(subscribe(2, kind()));
+    assert!(sent_hash(&fx));
+}
+
+fn installed(h: &mut Harness, id: &str) {
+    let preview = install(h, id).expect("a preview");
+    h.send(Command::ConfirmInstall {
+        preview_id: preview.preview_id,
+    });
+}
+
+#[test]
+fn manifests_are_refreshed_and_changes_reported() {
+    let mut h = Harness::new();
+    installed(&mut h, "x");
+    let pid = ProviderId::new("x");
+    assert!(
+        h.timers.contains_key(&TimerId::Refresh),
+        "installing arms the refresh timer"
+    );
+
+    // Nothing changed: no effects besides the next probe round.
+    let fx = h.advance(Duration::from_secs(24 * 60 * 60));
+    let Some(Effect::Probe { req, .. }) = fx
+        .iter()
+        .find(|e| matches!(e, Effect::Probe { .. }))
+        .cloned()
+    else {
+        panic!("the timer probes every installed addon");
+    };
+    let same = h.msg(Msg::Probed {
+        req,
+        result: Ok(Parsed::clean(full("x"))),
+    });
+    assert!(same.is_empty());
+
+    // A new version: saved, rebuilt and reported.
+    let fx = h.send(Command::RefreshAddon(pid.clone()));
+    let Some(Effect::Probe { req, .. }) = fx.first().cloned() else {
+        panic!("probe")
+    };
+    let mut newer = full("x");
+    newer.version = "2.0.0".to_string();
+    let fx = h.msg(Msg::Probed {
+        req,
+        result: Ok(Parsed::clean(newer)),
+    });
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::UpsertProvider(_))))
+    );
+    assert!(fx.iter().any(|e| matches!(e, Effect::RegisterProvider(_))));
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::Emit(Event::AddonWarning(id, text)) if *id == pid && text.contains("1.0.0 -> 2.0.0")
+    )));
+    assert_eq!(
+        h.state
+            .providers
+            .get(&pid)
+            .map(|p| p.descriptor.version.clone()),
+        Some("2.0.0".to_string())
+    );
+}
+
+#[test]
+fn plain_http_needs_the_local_flag() {
+    let mut h = Harness::new();
+    let fx = h.send(Command::InstallAddon {
+        url: "http://192.168.1.5:7000/manifest.json".to_string(),
+        local: false,
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Emit(Event::Notice {
+            level: Level::Error,
+            ..
+        }))
+    ));
+    let fx = h.send(Command::InstallAddon {
+        url: "http://192.168.1.5:7000/manifest.json".to_string(),
+        local: true,
+    });
+    assert!(matches!(
+        fx.first(),
+        Some(Effect::Probe { local: true, .. })
+    ));
+}
+
+#[test]
+fn a_home_row_can_load_more() {
+    let mut h = Harness::new().with(full("a"));
+    let fx = h.send(subscribe(1, QueryKind::Home));
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt1", "tt2"], 0));
+    let fx = h.send(Command::LoadMore {
+        id: QueryId(1),
+        shelf: Some(0),
+    });
+    let (req, _, request) = fetches(&fx).into_iter().next().expect("next page of row 0");
+    let ProviderRequest::Catalog { extras, .. } = request else {
+        panic!()
+    };
+    assert_eq!(extras.skip, Some(2));
+    h.respond(req, catalog("a", &["tt3"], 2));
+    let View::Home(v) = h.view(1) else { panic!() };
+    let row = v.shelves.first().expect("row 0");
+    assert!(matches!(&row.state, Loadable::Ready(items) if items.len() == 3));
+    assert!(!row.loading_more);
+    assert!(
+        fetches(&h.send(Command::LoadMore {
+            id: QueryId(1),
+            shelf: Some(9)
+        }))
+        .is_empty()
+    );
 }

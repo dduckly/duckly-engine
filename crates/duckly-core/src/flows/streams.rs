@@ -22,7 +22,7 @@ fn plan_for(
     let mut plan = Vec::new();
     for entry in state.providers_by_priority() {
         let target = Target::new(&entry.descriptor.id, key);
-        if let Some(reason) = gate(entry) {
+        if let Some(reason) = gate(entry, resource) {
             plan.push(Plan::Skip(target, reason));
             continue;
         }

@@ -54,6 +54,18 @@ impl Subscription {
         self.current()
     }
 
+    /// Turns the subscription into a `futures::Stream` of views: the current one first
+    /// (if any), then every change. The stream ends when the engine stops; dropping it
+    /// cancels the query, like dropping the subscription.
+    pub fn into_stream(self) -> impl futures::Stream<Item = Arc<View>> + Send {
+        let first = self.current();
+        let rest = futures::stream::unfold(self, |mut sub| async move {
+            let view = sub.changed().await?;
+            Some((view, sub))
+        });
+        futures::StreamExt::chain(futures::stream::iter(first), rest)
+    }
+
     /// Waits until the view satisfies `done`. `None` when the engine stopped.
     pub async fn wait_until(&mut self, done: impl Fn(&View) -> bool) -> Option<Arc<View>> {
         loop {
@@ -181,7 +193,20 @@ impl EngineHandle {
 
     /// Loads the next page of a shelf subscription.
     pub async fn load_more(&self, sub: &Subscription) -> Result<(), EngineClosed> {
-        self.dispatch(Command::LoadMore { id: sub.id() }).await
+        let cmd = Command::LoadMore {
+            id: sub.id(),
+            shelf: None,
+        };
+        self.dispatch(cmd).await
+    }
+
+    /// Loads the next page of row `index` of a home subscription.
+    pub async fn load_more_row(&self, sub: &Subscription, index: u32) -> Result<(), EngineClosed> {
+        let cmd = Command::LoadMore {
+            id: sub.id(),
+            shelf: Some(index),
+        };
+        self.dispatch(cmd).await
     }
 
     /// One-off events (install previews, playback, notices).
@@ -227,8 +252,19 @@ impl EngineHandle {
 
     /// Fetches a manifest and returns what would be installed. Nothing is installed yet.
     pub async fn install_addon(&self, url: &str) -> Result<InstallPreview, ApiError> {
+        self.install(url, false).await
+    }
+
+    /// Like `install_addon`, for an addon on the user's machine or LAN (http and private
+    /// addresses allowed for it).
+    pub async fn install_local_addon(&self, url: &str) -> Result<InstallPreview, ApiError> {
+        self.install(url, true).await
+    }
+
+    async fn install(&self, url: &str, local: bool) -> Result<InstallPreview, ApiError> {
         let cmd = Command::InstallAddon {
             url: url.to_string(),
+            local,
         };
         self.ask(cmd, |event| match event {
             Event::InstallPreview(preview) => Some(Ok(preview.clone())),

@@ -13,3 +13,9 @@ cargo test --workspace
 
 echo "==> doc"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+echo "==> deny"
+if command -v cargo-deny >/dev/null 2>&1; then
+  cargo deny check
+else
+  echo "cargo-deny not installed, skipped (cargo install cargo-deny)"
+fi

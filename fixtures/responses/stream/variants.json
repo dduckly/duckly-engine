@@ -1,0 +1,15 @@
+{ "streams": [
+  { "url": "https://example.invalid/v/1.mp4", "name": "Example\n1080p",
+    "description": "Example.Film.1999.1080p.WEB-DL.x265 2.1 GB",
+    "behaviorHints": { "bingeGroup": "example-1080p", "videoSize": 2254857830,
+                       "filename": "Example.Film.1999.mkv",
+                       "proxyHeaders": { "request": { "User-Agent": "duckly" } } },
+    "subtitles": [ { "id": "s1", "url": "https://example.invalid/s/1.srt", "lang": "eng" } ] },
+  { "ytId": "abc123XYZ00", "name": "Trailer" },
+  { "infoHash": "0123456789abcdef0123456789abcdef01234567", "fileIdx": 1,
+    "sources": ["tracker:udp://tracker.example.invalid:1337"], "name": "Torrent 2160p" },
+  { "externalUrl": "https://example.invalid/watch/1", "name": "Website" },
+  { "name": "No source at all" },
+  { "url": 42, "name": "Wrong type" },
+  { "url": "ftp://example.invalid/v/2.mp4", "title": "Old title field" }
+] }

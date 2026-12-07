@@ -22,8 +22,8 @@ pub use health::{Breaker, BreakerState, CallResult, Health};
 pub use msg::{Effect, Msg, TimerId};
 pub use scheduler::{Job, Scheduler};
 pub use state::{
-    Inflight, PendingInstall, PendingPlay, Playing, ProviderEntry, Query, QueryData, Shelf, State,
-    Target,
+    Inflight, PendingInstall, PendingPlay, Playing, ProbePurpose, ProviderEntry, Query, QueryData,
+    Shelf, State, Target,
 };
 pub use update::update;
 pub use views::{Rankers, view, view_with};

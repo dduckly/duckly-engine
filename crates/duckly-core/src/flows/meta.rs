@@ -31,7 +31,7 @@ pub(crate) fn subscribe(
             &media.content_type,
             &media.id,
         );
-        if let Some(reason) = gate(entry) {
+        if let Some(reason) = gate(entry, &ResourceKind::Meta) {
             skipped.push((Target::new(pid, KEY), reason));
         } else if let Eligibility::NotEligible(reason) = verdict {
             skipped.push((Target::new(pid, KEY), SkipReason::NotEligible(reason)));
