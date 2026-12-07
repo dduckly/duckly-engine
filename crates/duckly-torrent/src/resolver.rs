@@ -66,7 +66,7 @@ impl Resolver for TorrentResolver {
     async fn resolve(
         &self,
         src: &StreamSource,
-        _ctx: &ResolveCtx,
+        ctx: &ResolveCtx,
     ) -> Result<Resolved, ResolveError> {
         let spec = TorrentSpec::from_source(src, self.vetter.as_ref())
             .map_err(|e| failed(e.to_string()))?;
@@ -89,7 +89,7 @@ impl Resolver for TorrentResolver {
             .ok_or_else(|| failed("the chosen file is missing"))?;
         let source = self
             .backend
-            .stream(&spec.info_hash, file)
+            .stream(&spec.info_hash, file, ctx.keep)
             .await
             .map_err(|e| failed(format!("torrent: {}", e.0)))?;
         Ok(Resolved::Bytes(source))

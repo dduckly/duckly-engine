@@ -40,3 +40,4 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [036: Resolvers declare what they play; trackers are vetted](036-resolvers-declare-what-they-play.md)
 - [037: Seeders in ranking; the keep choice travels with the playback](037-seeders-and-the-keep-choice.md)
 - [038: The librqbit adapter](038-librqbit-adapter.md)
+- [039: Torrent lifetime and the cache cap](039-torrent-lifetime-and-cache.md)

@@ -2,18 +2,25 @@
 //! streams one of them through `TorrentResolver` and the loopback gateway, with seeking.
 //! No internet: no DHT, no trackers, the seeder is passed as an initial peer.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
 
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duckly_gateway::LoopbackGateway;
 use duckly_model::StreamSource;
 use duckly_net::DefaultUrlVetter;
 use duckly_ports::{GatewayMeta, GatewayPort, ResolveCtx, Resolved, Resolver};
-use duckly_torrent::{LibrqbitBackend, LibrqbitConfig, TorrentConfig, TorrentResolver};
+use duckly_torrent::{
+    CachePolicy, LibrqbitBackend, LibrqbitConfig, TorrentConfig, TorrentResolver,
+};
 use librqbit::spawn_utils::BlockingSpawner;
 use librqbit::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerOptions, Session, SessionOptions,
@@ -23,6 +30,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const MOVIE_LEN: usize = 3 * 1024 * 1024 + 123;
+const SAMPLE_LEN: usize = 512 * 1024;
+const PIECE: usize = 64 * 1024;
 
 fn byte_at(i: usize) -> u8 {
     (i.wrapping_mul(31) % 251) as u8
@@ -46,7 +55,7 @@ fn temp_dir(name: &str) -> PathBuf {
 async fn seeder(root: &Path) -> (Arc<Session>, std::net::SocketAddr, String) {
     let pack = root.join("Pack");
     std::fs::create_dir_all(&pack).unwrap();
-    std::fs::write(pack.join("sample.mkv"), vec![7u8; 10_000]).unwrap();
+    std::fs::write(pack.join("sample.mkv"), vec![7u8; SAMPLE_LEN]).unwrap();
     let movie: Vec<u8> = (0..MOVIE_LEN).map(byte_at).collect();
     std::fs::write(pack.join("movie.mkv"), movie).unwrap();
 
@@ -55,7 +64,7 @@ async fn seeder(root: &Path) -> (Arc<Session>, std::net::SocketAddr, String) {
         CreateTorrentOptions {
             name: Some("Pack"),
             trackers: Vec::new(),
-            piece_length: Some(64 * 1024),
+            piece_length: Some(PIECE as u32),
         },
         &BlockingSpawner::new(2),
     )
@@ -131,41 +140,97 @@ fn ipv6_sockets_available() -> bool {
     std::net::UdpSocket::bind("[::]:0").is_ok()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_torrent_streams_through_the_gateway_with_seeking() {
-    if !ipv6_sockets_available() {
-        eprintln!("SKIPPED: no IPv6 sockets on this machine; librqbit 9.1 needs them");
-        return;
-    }
-    tokio::time::timeout(Duration::from_secs(90), async {
+/// A seeder, and a client backend + resolver that know it as their only peer.
+struct Swarm {
+    _seeder: Arc<Session>,
+    seed_root: PathBuf,
+    client_root: PathBuf,
+    backend: Arc<LibrqbitBackend>,
+    resolver: TorrentResolver,
+    info_hash: String,
+}
+
+impl Swarm {
+    async fn new(policy: CachePolicy) -> Self {
         let seed_root = temp_dir("seed");
         let client_root = temp_dir("client");
-        let (_seeder, peer, info_hash) = seeder(&seed_root).await;
-
-        let backend = LibrqbitBackend::new(LibrqbitConfig {
+        let (seeder, peer, info_hash) = seeder(&seed_root).await;
+        let backend = Arc::new(LibrqbitBackend::new(LibrqbitConfig {
             download_dir: client_root.clone(),
             dht: false,
             listen: false,
             initial_peers: vec![peer],
             ipv4_only: true,
-        });
+            policy,
+            sweep_every: Duration::from_secs(3600), // the tests sweep by hand
+        }));
         let resolver = TorrentResolver::new(
-            Arc::new(backend),
+            backend.clone(),
             Arc::new(DefaultUrlVetter),
             TorrentConfig::default(),
         );
+        Self {
+            _seeder: seeder,
+            seed_root,
+            client_root,
+            backend,
+            resolver,
+            info_hash,
+        }
+    }
+
+    async fn play(&self, keep: bool) -> Arc<dyn duckly_ports::ByteSource> {
         let source = StreamSource::Torrent {
-            info_hash: info_hash.to_uppercase(),
+            info_hash: self.info_hash.to_uppercase(),
             file_idx: None, // the resolver must pick the largest video: movie.mkv
             sources: Vec::new(),
         };
-        let Resolved::Bytes(bytes) = resolver
-            .resolve(&source, &ResolveCtx::default())
+        let ctx = ResolveCtx {
+            keep,
+            ..ResolveCtx::default()
+        };
+        match self
+            .resolver
+            .resolve(&source, &ctx)
             .await
             .expect("resolved")
-        else {
-            panic!("bytes expected")
-        };
+        {
+            Resolved::Bytes(bytes) => bytes,
+            _ => panic!("bytes expected"),
+        }
+    }
+
+    fn movie_path(&self) -> PathBuf {
+        self.client_root.join("Pack").join("movie.mkv")
+    }
+}
+
+impl Drop for Swarm {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.seed_root);
+        let _ = std::fs::remove_dir_all(&self.client_root);
+    }
+}
+
+fn later(minutes: u64) -> Instant {
+    Instant::now() + Duration::from_secs(minutes * 60)
+}
+
+macro_rules! needs_ipv6 {
+    () => {
+        if !ipv6_sockets_available() {
+            eprintln!("SKIPPED: no IPv6 sockets on this machine; librqbit 9.1 needs them");
+            return;
+        }
+    };
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_streams_through_the_gateway_with_seeking() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(false).await;
         assert_eq!(bytes.len(), Some(MOVIE_LEN as u64));
         assert!(bytes.filename().expect("a name").ends_with("movie.mkv"));
 
@@ -196,15 +261,93 @@ async fn a_torrent_streams_through_the_gateway_with_seeking() {
         let expected: Vec<u8> = (0..65_536).map(byte_at).collect();
         assert_eq!(body, expected);
 
-        // Only the chosen file is downloaded: the sample stays out of the client folder.
-        let sample = client_root.join("Pack").join("sample.mkv");
+        // Only the chosen file is downloaded. Pieces do not follow file borders, so the
+        // pieces the sample shares with the movie are written into it too; the rest of
+        // the sample must not be there.
+        let sample = swarm.client_root.join("Pack").join("sample.mkv");
+        let sample_bytes = std::fs::read(&sample).unwrap_or_default();
+        let written = sample_bytes.iter().filter(|b| **b == 7).count();
         assert!(
-            !sample.exists() || std::fs::metadata(&sample).map(|m| m.len()).unwrap_or(0) == 0,
-            "the sample file was downloaded"
+            written <= 2 * PIECE,
+            "{written} of {SAMPLE_LEN} sample bytes were downloaded"
+        );
+    })
+    .await
+    .expect("finished within 90 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cached_torrent_pauses_once_nobody_watches_and_the_grace_is_over() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(false).await;
+        bytes.read_at(0, 1000).await.expect("read");
+        let before = swarm.backend.torrents();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].open_streams, 1);
+
+        // While the player reads, even a late sweep leaves it alone.
+        swarm.backend.sweep(later(60)).await;
+        assert!(!swarm.backend.torrents()[0].paused);
+
+        drop(bytes); // the player stopped, the gateway session closed
+        assert_eq!(swarm.backend.torrents()[0].open_streams, 0);
+        swarm.backend.sweep(later(4)).await;
+        assert!(
+            !swarm.backend.torrents()[0].paused,
+            "still in its grace period"
+        );
+        swarm.backend.sweep(later(6)).await;
+        assert!(
+            swarm.backend.torrents()[0].paused,
+            "paused after the grace period"
+        );
+        assert!(
+            swarm.movie_path().exists(),
+            "the data stays for a quick restart"
         );
 
-        let _ = std::fs::remove_dir_all(seed_root);
-        let _ = std::fs::remove_dir_all(client_root);
+        // Playing again resumes it.
+        let again = swarm.play(false).await;
+        assert!(!swarm.backend.torrents()[0].paused);
+        assert!(
+            !again
+                .read_at(1_000_000, 100)
+                .await
+                .expect("read")
+                .is_empty()
+        );
+    })
+    .await
+    .expect("finished within 90 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn over_the_cap_idle_torrents_are_deleted_but_kept_ones_stay() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let tiny = CachePolicy {
+            grace: Duration::from_secs(5 * 60),
+            cache_cap: 1,
+        };
+
+        let cached = Swarm::new(tiny).await;
+        let bytes = cached.play(false).await;
+        bytes.read_at(0, 100_000).await.expect("read");
+        drop(bytes);
+        cached.backend.sweep(later(6)).await;
+        assert!(cached.backend.torrents().is_empty(), "deleted");
+        assert!(!cached.movie_path().exists(), "with its data");
+
+        let kept = Swarm::new(tiny).await;
+        let bytes = kept.play(true).await;
+        bytes.read_at(0, 100_000).await.expect("read");
+        drop(bytes);
+        kept.backend.sweep(later(600)).await;
+        let torrents = kept.backend.torrents();
+        assert_eq!(torrents.len(), 1, "a kept torrent is never deleted");
+        assert!(torrents[0].kept && !torrents[0].paused, "and keeps going");
     })
     .await
     .expect("finished within 90 s");

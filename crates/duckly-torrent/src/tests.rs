@@ -81,6 +81,7 @@ impl TorrentBackend for FakeBackend {
         &self,
         info_hash: &str,
         file: &TorrentFile,
+        _keep: bool,
     ) -> Result<Arc<dyn ByteSource>, BackendError> {
         self.streamed
             .lock()

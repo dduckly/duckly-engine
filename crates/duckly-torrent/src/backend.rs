@@ -30,10 +30,12 @@ pub trait TorrentBackend: Send + Sync {
     async fn open(&self, spec: &TorrentSpec) -> Result<Opened, BackendError>;
 
     /// Selects one file for download and returns it as random-access bytes. Reads wait
-    /// for missing pieces; pieces near the read position are fetched first.
+    /// for missing pieces; pieces near the read position are fetched first. With `keep`
+    /// the file is never removed by the cache policy.
     async fn stream(
         &self,
         info_hash: &str,
         file: &TorrentFile,
+        keep: bool,
     ) -> Result<Arc<dyn ByteSource>, BackendError>;
 }

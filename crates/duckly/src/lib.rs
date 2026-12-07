@@ -15,7 +15,7 @@ pub use duckly_model as model;
 pub use duckly_ports::Bytes;
 pub use duckly_protocol as protocol;
 #[cfg(feature = "torrent")]
-pub use duckly_torrent::TorrentConfig;
+pub use duckly_torrent::{CachePolicy, TorrentConfig};
 
 use duckly_gateway::LoopbackGateway;
 use duckly_net::{DirectUrlResolver, NetConfig, ReqwestTransport};
@@ -50,6 +50,8 @@ pub struct TorrentOptions {
     pub download_dir: Option<PathBuf>,
     /// Resolver settings (metadata timeout).
     pub resolver: TorrentConfig,
+    /// Grace period and cache cap for torrents that are not kept.
+    pub cache: CachePolicy,
 }
 
 #[cfg(feature = "torrent")]
@@ -59,6 +61,7 @@ impl Default for TorrentOptions {
             enabled: true,
             download_dir: None,
             resolver: TorrentConfig::default(),
+            cache: CachePolicy::default(),
         }
     }
 }
@@ -129,8 +132,9 @@ fn with_torrents(
             Some(dir) => dir.join("torrents"),
             None => std::env::temp_dir().join("duckly-torrents"),
         });
-    let backend =
-        duckly_torrent::LibrqbitBackend::new(duckly_torrent::LibrqbitConfig::new(download_dir));
+    let mut config = duckly_torrent::LibrqbitConfig::new(download_dir);
+    config.policy = torrent.cache;
+    let backend = duckly_torrent::LibrqbitBackend::new(config);
     let resolver = duckly_torrent::TorrentResolver::new(
         Arc::new(backend),
         Arc::new(duckly_net::DefaultUrlVetter),

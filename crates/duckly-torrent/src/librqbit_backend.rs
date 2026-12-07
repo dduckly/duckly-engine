@@ -6,7 +6,8 @@ use std::io::SeekFrom;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -21,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::backend::{BackendError, Opened, TorrentBackend};
+use crate::lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
 use crate::select::TorrentFile;
 use crate::spec::TorrentSpec;
 
@@ -38,6 +40,10 @@ pub struct LibrqbitConfig {
     pub initial_peers: Vec<SocketAddr>,
     /// Use IPv4 only (for machines without IPv6). Off by default.
     pub ipv4_only: bool,
+    /// When cached torrents pause and when their data goes.
+    pub policy: CachePolicy,
+    /// How often the policy runs.
+    pub sweep_every: Duration,
 }
 
 impl LibrqbitConfig {
@@ -49,6 +55,8 @@ impl LibrqbitConfig {
             listen: true,
             initial_peers: Vec::new(),
             ipv4_only: false,
+            policy: CachePolicy::default(),
+            sweep_every: Duration::from_secs(30),
         }
     }
 }
@@ -60,11 +68,40 @@ struct Listed {
     trackers: Vec<String>,
 }
 
-/// One librqbit session, created on first use.
-pub struct LibrqbitBackend {
+/// Streams open on a torrent, and when that last changed.
+#[derive(Debug, Clone, Copy)]
+struct UseState {
+    open: usize,
+    last_used: Instant,
+}
+
+type Uses = Arc<std::sync::Mutex<HashMap<String, UseState>>>;
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Inner {
     cfg: LibrqbitConfig,
     session: OnceCell<Arc<Session>>,
     listed: std::sync::Mutex<HashMap<String, Listed>>,
+    uses: Uses,
+    kept: std::sync::Mutex<HashSet<String>>,
+}
+
+impl Drop for Inner {
+    /// The engine stopped: stop every torrent with it.
+    fn drop(&mut self) {
+        if let Some(session) = self.session.get() {
+            session.cancellation_token().cancel();
+        }
+    }
+}
+
+/// One librqbit session, created on first use, with the cache policy run every
+/// `sweep_every`.
+pub struct LibrqbitBackend {
+    inner: Arc<Inner>,
 }
 
 fn err(context: &str, e: impl std::fmt::Display) -> BackendError {
@@ -86,17 +123,41 @@ fn files_of<B: AsRef<[u8]>>(info: &ValidatedTorrentMetaV1Info<B>) -> Vec<Torrent
         .collect()
 }
 
+fn managed(session: &Arc<Session>, info_hash: &str) -> Option<Arc<ManagedTorrent>> {
+    let id = Id20::from_str(info_hash).ok()?;
+    session.get(TorrentIdOrHash::from(id))
+}
+
 impl LibrqbitBackend {
     /// A backend with these settings. Nothing starts until the first torrent.
     pub fn new(cfg: LibrqbitConfig) -> Self {
         Self {
-            cfg,
-            session: OnceCell::new(),
-            listed: std::sync::Mutex::new(HashMap::new()),
+            inner: Arc::new(Inner {
+                cfg,
+                session: OnceCell::new(),
+                listed: std::sync::Mutex::new(HashMap::new()),
+                uses: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                kept: std::sync::Mutex::new(HashSet::new()),
+            }),
         }
     }
 
-    async fn session(&self) -> Result<&Arc<Session>, BackendError> {
+    /// The torrents the session has, as the cache policy sees them.
+    pub fn torrents(&self) -> Vec<TorrentUse> {
+        match self.inner.session.get() {
+            Some(session) => self.inner.snapshot(session, Instant::now()),
+            None => Vec::new(),
+        }
+    }
+
+    /// Runs the cache policy once, as if it were `now` (normally every `sweep_every`).
+    pub async fn sweep(&self, now: Instant) {
+        self.inner.sweep(now).await;
+    }
+}
+
+impl Inner {
+    async fn session(self: &Arc<Self>) -> Result<&Arc<Session>, BackendError> {
         self.session
             .get_or_try_init(|| async {
                 let opts = SessionOptions {
@@ -118,16 +179,13 @@ impl LibrqbitBackend {
                     runtime_worker_threads: Some(16),
                     ..SessionOptions::default()
                 };
-                Session::new_with_opts(self.cfg.download_dir.clone(), opts)
+                let session = Session::new_with_opts(self.cfg.download_dir.clone(), opts)
                     .await
-                    .map_err(|e| err("cannot start the torrent session", e))
+                    .map_err(|e| err("cannot start the torrent session", e))?;
+                spawn_sweeper(Arc::downgrade(self), self.cfg.sweep_every);
+                Ok(session)
             })
             .await
-    }
-
-    fn managed(session: &Arc<Session>, info_hash: &str) -> Option<Arc<ManagedTorrent>> {
-        let id = Id20::from_str(info_hash).ok()?;
-        session.get(TorrentIdOrHash::from(id))
     }
 
     fn initial_peers(&self, mut peers: Vec<SocketAddr>) -> Option<Vec<SocketAddr>> {
@@ -135,16 +193,101 @@ impl LibrqbitBackend {
         (!peers.is_empty()).then_some(peers)
     }
 
-    fn lock_listed(&self) -> std::sync::MutexGuard<'_, HashMap<String, Listed>> {
-        self.listed.lock().unwrap_or_else(PoisonError::into_inner)
+    fn snapshot(&self, session: &Arc<Session>, now: Instant) -> Vec<TorrentUse> {
+        let uses = lock(&self.uses);
+        let kept = lock(&self.kept);
+        session.with_torrents(|torrents| {
+            torrents
+                .map(|(_, handle)| {
+                    let info_hash = handle.info_hash().as_string();
+                    let state = uses.get(&info_hash).copied();
+                    TorrentUse {
+                        open_streams: state.map_or(0, |s| s.open),
+                        last_used: state.map_or(now, |s| s.last_used),
+                        paused: handle.is_paused(),
+                        bytes: handle.stats().progress_bytes,
+                        kept: kept.contains(&info_hash),
+                        info_hash,
+                    }
+                })
+                .collect()
+        })
+    }
+
+    async fn sweep(&self, now: Instant) {
+        let Some(session) = self.session.get() else {
+            return;
+        };
+        let uses = self.snapshot(session, now);
+        for action in plan(&uses, now, &self.cfg.policy) {
+            match action {
+                CacheAction::Pause(hash) => {
+                    if let Some(handle) = managed(session, &hash) {
+                        // A failed pause is retried on the next sweep.
+                        let _ = session.pause(&handle).await;
+                    }
+                }
+                CacheAction::Delete(hash) => {
+                    if let Ok(id) = Id20::from_str(&hash) {
+                        let _ = session.delete(TorrentIdOrHash::from(id), true).await;
+                    }
+                    lock(&self.uses).remove(&hash);
+                }
+            }
+        }
+    }
+}
+
+/// Runs the cache policy until the backend is gone.
+fn spawn_sweeper(inner: Weak<Inner>, every: Duration) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every.max(Duration::from_secs(1)));
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let Some(inner) = inner.upgrade() else { break };
+            inner.sweep(Instant::now()).await;
+        }
+    });
+}
+
+/// RAII: one open stream on a torrent.
+struct StreamGuard {
+    uses: Uses,
+    info_hash: String,
+}
+
+impl StreamGuard {
+    fn open(uses: &Uses, info_hash: &str) -> Self {
+        let mut map = lock(uses);
+        let state = map.entry(info_hash.to_string()).or_insert(UseState {
+            open: 0,
+            last_used: Instant::now(),
+        });
+        state.open += 1;
+        state.last_used = Instant::now();
+        Self {
+            uses: uses.clone(),
+            info_hash: info_hash.to_string(),
+        }
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        if let Some(state) = lock(&self.uses).get_mut(&self.info_hash) {
+            state.open = state.open.saturating_sub(1);
+            state.last_used = Instant::now();
+        }
     }
 }
 
 #[async_trait]
 impl TorrentBackend for LibrqbitBackend {
     async fn open(&self, spec: &TorrentSpec) -> Result<Opened, BackendError> {
-        let session = self.session().await?;
-        if let Some(handle) = Self::managed(session, &spec.info_hash) {
+        let inner = &self.inner;
+        let session = inner.session().await?;
+        if let Some(handle) = managed(session, &spec.info_hash) {
             let files = handle
                 .with_metadata(|m| files_of(&m.info))
                 .map_err(|e| err("torrent", e))?;
@@ -155,7 +298,7 @@ impl TorrentBackend for LibrqbitBackend {
         }
         let options = AddTorrentOptions {
             list_only: true,
-            initial_peers: self.initial_peers(Vec::new()),
+            initial_peers: inner.initial_peers(Vec::new()),
             ..AddTorrentOptions::default()
         };
         let response = session
@@ -173,7 +316,7 @@ impl TorrentBackend for LibrqbitBackend {
                     peers: list.seen_peers,
                     trackers: spec.trackers.iter().map(|t| t.to_string()).collect(),
                 };
-                self.lock_listed().insert(spec.info_hash.clone(), listed);
+                lock(&inner.listed).insert(spec.info_hash.clone(), listed);
                 Ok(opened)
             }
             AddTorrentResponse::AlreadyManaged(_, handle)
@@ -193,9 +336,14 @@ impl TorrentBackend for LibrqbitBackend {
         &self,
         info_hash: &str,
         file: &TorrentFile,
+        keep: bool,
     ) -> Result<Arc<dyn ByteSource>, BackendError> {
-        let session = self.session().await?;
-        let handle = match Self::managed(session, info_hash) {
+        let inner = &self.inner;
+        let session = inner.session().await?;
+        if keep {
+            lock(&inner.kept).insert(info_hash.to_string());
+        }
+        let handle = match managed(session, info_hash) {
             Some(handle) => {
                 let mut wanted: HashSet<usize> = handle
                     .only_files()
@@ -217,13 +365,12 @@ impl TorrentBackend for LibrqbitBackend {
                 handle
             }
             None => {
-                let listed = self
-                    .lock_listed()
+                let listed = lock(&inner.listed)
                     .remove(info_hash)
                     .ok_or_else(|| BackendError("the torrent was not opened first".to_string()))?;
                 let options = AddTorrentOptions {
                     only_files: Some(vec![file.index]),
-                    initial_peers: self.initial_peers(listed.peers),
+                    initial_peers: inner.initial_peers(listed.peers),
                     trackers: Some(listed.trackers),
                     overwrite: true,
                     ..AddTorrentOptions::default()
@@ -248,6 +395,7 @@ impl TorrentBackend for LibrqbitBackend {
             len: file.len,
             name: file.path.clone(),
             stream: Mutex::new(Box::new(stream)),
+            _open: StreamGuard::open(&inner.uses, info_hash),
         }))
     }
 }
@@ -263,6 +411,8 @@ struct TorrentFileSource {
     len: u64,
     name: String,
     stream: Mutex<Box<dyn ReadSeek>>,
+    /// Marks the torrent as in use while the player can still read.
+    _open: StreamGuard,
 }
 
 #[async_trait]

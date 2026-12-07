@@ -5,6 +5,7 @@
 
 mod backend;
 mod librqbit_backend;
+mod lifecycle;
 mod resolver;
 mod select;
 mod spec;
@@ -14,6 +15,7 @@ mod tests;
 
 pub use backend::{BackendError, Opened, TorrentBackend};
 pub use librqbit_backend::{LibrqbitBackend, LibrqbitConfig};
+pub use lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
 pub use resolver::{TorrentConfig, TorrentResolver};
 pub use select::{TorrentFile, choose_file};
 pub use spec::{MAX_TRACKERS, SpecError, TorrentSpec};
