@@ -17,7 +17,17 @@ use crate::{Effect, Msg, QueryData, State, TimerId};
 pub fn update(state: &mut State, msg: Msg, now: Instant) -> Vec<Effect> {
     state.revision = state.revision.wrapping_add(1);
     state.touched.clear();
+    state.providers_changed = false;
     install::expire_previews(state, now);
+    let mut effects = route(state, msg, now);
+    // After the flow, so fetches for a new provider follow its `RegisterProvider`.
+    if std::mem::take(&mut state.providers_changed) {
+        effects.extend(catalogs::replan_homes(state, now));
+    }
+    effects
+}
+
+fn route(state: &mut State, msg: Msg, now: Instant) -> Vec<Effect> {
     match msg {
         Msg::Cmd(cmd) => command(state, cmd, now),
         Msg::Response {

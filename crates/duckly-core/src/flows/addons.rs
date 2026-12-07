@@ -31,7 +31,7 @@ fn save(state: &mut State, id: &ProviderId) -> Vec<Effect> {
         return Vec::new();
     };
     let saved = stored(entry);
-    state.touch_addons();
+    state.providers_changed();
     vec![Effect::Persist(StoreOp::UpsertProvider(saved))]
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn remove(state: &mut State, id: &ProviderId) -> Vec<Effect> {
         return Vec::new();
     }
     state.health.remove(id);
-    state.touch_addons();
+    state.providers_changed();
     vec![
         Effect::Persist(StoreOp::RemoveProvider(id.clone())),
         Effect::UnregisterProvider(id.clone()),
@@ -78,7 +78,7 @@ pub(crate) fn enable(state: &mut State, id: &ProviderId, enabled: bool) -> Vec<E
         return Vec::new();
     };
     entry.enabled = enabled;
-    state.touch_addons();
+    state.providers_changed();
     vec![Effect::Persist(StoreOp::SetProviderEnabled(
         id.clone(),
         enabled,
@@ -101,7 +101,7 @@ pub(crate) fn reorder(state: &mut State, order: Vec<ProviderId>) -> Vec<Effect> 
             entry.position = u32::try_from(position).unwrap_or(u32::MAX);
         }
     }
-    state.touch_addons();
+    state.providers_changed();
     vec![Effect::Persist(StoreOp::SetProviderOrder(full))]
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -
         state.progress.insert(progress.video.clone(), progress);
     }
     state.memory = snapshot.memory;
-    state.touch_addons();
+    state.providers_changed();
     if !state.providers.is_empty() {
         effects.extend(super::install::arm_refresh(state, now));
     }

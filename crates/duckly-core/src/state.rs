@@ -270,6 +270,9 @@ pub struct State {
     pub refresh_at: Option<Instant>,
     /// Queries changed by the last `update` call (so only their views are rebuilt).
     pub touched: BTreeSet<QueryId>,
+    /// The set of usable providers changed during this `update`; live home queries are
+    /// planned again before it returns.
+    pub providers_changed: bool,
 }
 
 impl State {
@@ -318,6 +321,13 @@ impl State {
 
     pub(crate) fn touch(&mut self, id: QueryId) {
         self.touched.insert(id);
+    }
+
+    /// Records that providers were added, removed, enabled, disabled, reordered, rescoped
+    /// or got a new manifest. Also marks the addons views as changed.
+    pub(crate) fn providers_changed(&mut self) {
+        self.providers_changed = true;
+        self.touch_addons();
     }
 
     /// Marks every addons query as changed (providers or health changed).

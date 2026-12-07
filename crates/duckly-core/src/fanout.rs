@@ -69,10 +69,30 @@ pub(crate) fn stop_requests(
     id: QueryId,
     effects: &mut Vec<Effect>,
 ) -> Vec<Stopped> {
+    stop_where(state, effects, |flight| flight.query == id)
+}
+
+/// Stops the requests of one target of a query.
+pub(crate) fn stop_target(
+    state: &mut State,
+    id: QueryId,
+    target: &Target,
+    effects: &mut Vec<Effect>,
+) -> Vec<Stopped> {
+    stop_where(state, effects, |flight| {
+        flight.query == id && flight.target == *target
+    })
+}
+
+fn stop_where(
+    state: &mut State,
+    effects: &mut Vec<Effect>,
+    which: impl Fn(&Inflight) -> bool,
+) -> Vec<Stopped> {
     let mut mine: Vec<(RequestId, ProviderId)> = state
         .inflight
         .iter()
-        .filter(|(_, flight)| flight.query == id)
+        .filter(|(_, flight)| which(flight))
         .map(|(req, flight)| (*req, flight.target.provider.clone()))
         .collect();
     // HashMap order is random; sorting keeps the effects deterministic.

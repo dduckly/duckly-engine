@@ -32,3 +32,4 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [028: Local addons need an explicit flag](028-local-addons-need-an-explicit-flag.md)
 - [029: Manifests are refreshed daily](029-manifests-are-refreshed-daily.md)
 - [030: Per-addon scopes](030-per-addon-scopes.md)
+- [031: Home follows provider changes](031-home-follows-provider-changes.md)

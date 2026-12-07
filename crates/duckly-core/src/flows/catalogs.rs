@@ -12,7 +12,7 @@ use duckly_ports::{ProviderError, ProviderRequest, ProviderResponse};
 use duckly_protocol::{QueryKind, SkipReason};
 
 use super::{Plan, answered, execute, failed, gate, set_outcome, wrong_kind};
-use crate::fanout::{arm_deadline, dispatch, settle};
+use crate::fanout::{abandon, arm_deadline, dispatch, settle, stop_target};
 use crate::{Effect, Inflight, Query, QueryData, Shelf, State, Target};
 
 fn catalog_key(catalog: &CatalogDescriptor) -> String {
@@ -88,37 +88,107 @@ fn new_shelf(catalog: &CatalogDescriptor, extras: Extras) -> Shelf {
     }
 }
 
-pub(crate) fn subscribe_home(
-    state: &mut State,
-    id: QueryId,
-    kind: QueryKind,
-    now: Instant,
-) -> Vec<Effect> {
-    let mut plan = Vec::new();
-    let mut shelves = BTreeMap::new();
-    let mut order = Vec::new();
-    let timeout = state.cfg.catalog_timeout;
+/// The rows a home shows right now: every feed catalog of every usable provider, in
+/// provider priority order.
+fn home_rows(state: &State) -> Vec<(Target, CatalogDescriptor)> {
+    let mut rows = Vec::new();
     for entry in state.providers_by_priority() {
         if gate(entry, &ResourceKind::Catalog).is_some() {
             continue;
         }
         let pid = &entry.descriptor.id;
         for catalog in &entry.descriptor.catalogs {
-            if !matches!(catalog.role, CatalogRole::Feed | CatalogRole::Searchable) {
-                continue;
+            if matches!(catalog.role, CatalogRole::Feed | CatalogRole::Searchable) {
+                rows.push((Target::new(pid, catalog_key(catalog)), catalog.clone()));
             }
-            let target = Target::new(pid, catalog_key(catalog));
-            shelves.insert(target.clone(), new_shelf(catalog, Extras::default()));
-            order.push(target.clone());
-            let request = catalog_request(catalog, Extras::default());
-            plan.push(Plan::Send(target, ResourceKind::Catalog, request, timeout));
         }
     }
-    let data = QueryData::Home { shelves, order };
+    rows
+}
+
+pub(crate) fn subscribe_home(
+    state: &mut State,
+    id: QueryId,
+    kind: QueryKind,
+    now: Instant,
+) -> Vec<Effect> {
+    let data = QueryData::Home {
+        shelves: BTreeMap::new(),
+        order: Vec::new(),
+    };
     state.queries.insert(id, Query::new(kind, data));
     let mut effects = Vec::new();
-    execute(state, id, plan, now, &mut effects);
+    replan_home(state, id, now, &mut effects);
     effects
+}
+
+/// Plans every live home query again after the providers changed.
+pub(crate) fn replan_homes(state: &mut State, now: Instant) -> Vec<Effect> {
+    let homes: Vec<QueryId> = state
+        .queries
+        .iter()
+        .filter(|(_, q)| matches!(q.data, QueryData::Home { .. }))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut effects = Vec::new();
+    for id in homes {
+        replan_home(state, id, now, &mut effects);
+    }
+    effects
+}
+
+/// Brings a home query in line with the current providers: rows that stay keep their
+/// loaded pages, rows of providers that are gone or disabled are dropped (and their
+/// requests stopped), new rows are added and loaded.
+fn replan_home(state: &mut State, id: QueryId, now: Instant, effects: &mut Vec<Effect>) {
+    let rows = home_rows(state);
+    let Some(Query {
+        data: QueryData::Home { shelves, order },
+        targets,
+        ..
+    }) = state.queries.get_mut(&id)
+    else {
+        return;
+    };
+    let wanted: Vec<Target> = rows.iter().map(|(t, _)| t.clone()).collect();
+    let gone: Vec<Target> = order
+        .iter()
+        .filter(|t| !wanted.contains(t))
+        .cloned()
+        .collect();
+    let changed = *order != wanted;
+    for target in &gone {
+        shelves.remove(target);
+        targets.remove(target);
+    }
+    let mut plan = Vec::new();
+    let timeout = state.cfg.catalog_timeout;
+    for (target, catalog) in &rows {
+        match shelves.get_mut(target) {
+            // A refreshed manifest may rename a catalog.
+            Some(shelf) => shelf.title.clone_from(&catalog.name),
+            None => {
+                shelves.insert(target.clone(), new_shelf(catalog, Extras::default()));
+                let request = catalog_request(catalog, Extras::default());
+                plan.push(Plan::Send(
+                    target.clone(),
+                    ResourceKind::Catalog,
+                    request,
+                    timeout,
+                ));
+            }
+        }
+    }
+    *order = wanted;
+
+    for target in &gone {
+        let stopped = stop_target(state, id, target, effects);
+        abandon(state, &stopped);
+    }
+    execute(state, id, plan, now, effects);
+    if changed {
+        state.touch(id);
+    }
 }
 
 /// Text value of an extra, by name.

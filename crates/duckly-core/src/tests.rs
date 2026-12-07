@@ -1028,3 +1028,127 @@ fn a_home_row_can_load_more() {
         .is_empty()
     );
 }
+
+// ---- home follows the providers -----------------------------------------------------
+
+fn home_providers(h: &Harness) -> Vec<String> {
+    let View::Home(v) = h.view(1) else {
+        panic!("a home view")
+    };
+    v.shelves
+        .iter()
+        .map(|s| s.provider.as_str().to_string())
+        .collect()
+}
+
+#[test]
+fn an_empty_home_fills_in_after_an_install() {
+    let mut h = Harness::new();
+    h.send(subscribe(1, QueryKind::Home));
+    assert!(home_providers(&h).is_empty());
+
+    let preview = install(&mut h, "x").expect("a preview");
+    let fx = h.send(Command::ConfirmInstall {
+        preview_id: preview.preview_id,
+    });
+    let registered = fx
+        .iter()
+        .position(|e| matches!(e, Effect::RegisterProvider(_)));
+    let fetched = fx.iter().position(|e| matches!(e, Effect::Fetch { .. }));
+    assert!(
+        registered < fetched,
+        "the provider exists before it is asked"
+    );
+    assert!(
+        h.state.touched.contains(&QueryId(1)),
+        "the home view is rebuilt"
+    );
+    assert_eq!(home_providers(&h), vec!["x"]);
+
+    h.respond(req_for(&fx, "x"), catalog("x", &["tt1"], 0));
+    let View::Home(v) = h.view(1) else { panic!() };
+    assert!(
+        matches!(v.shelves.first().map(|s| &s.state), Some(Loadable::Ready(items)) if items.len() == 1)
+    );
+}
+
+#[test]
+fn disabling_drops_the_row_and_keeps_the_others_loaded() {
+    let mut h = Harness::new().with(full("a")).with(full("b"));
+    let fx = h.send(subscribe(1, QueryKind::Home));
+    let slow = req_for(&fx, "b");
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt1", "tt2"], 0));
+
+    let fx = h.send(Command::EnableAddon(ProviderId::new("b"), false));
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Cancel { req } if *req == slow))
+    );
+    assert!(
+        fetches(&fx).is_empty(),
+        "rows that stay are not asked again"
+    );
+    assert_eq!(home_providers(&h), vec!["a"]);
+    let View::Home(v) = h.view(1) else { panic!() };
+    assert!(
+        matches!(v.shelves.first().map(|s| &s.state), Some(Loadable::Ready(items)) if items.len() == 2)
+    );
+
+    // The late answer of the cancelled request is dropped.
+    h.respond(slow, catalog("b", &["tt9"], 0));
+    assert_eq!(home_providers(&h), vec!["a"]);
+
+    let fx = h.send(Command::EnableAddon(ProviderId::new("b"), true));
+    assert_eq!(fetches(&fx).len(), 1, "the row is loaded again");
+    assert_eq!(home_providers(&h), vec!["a", "b"]);
+}
+
+#[test]
+fn removing_reordering_and_scoping_reshape_the_home() {
+    let mut h = Harness::new()
+        .with(full("a"))
+        .with(full("b"))
+        .with(full("c"));
+    h.send(subscribe(1, QueryKind::Home));
+    assert_eq!(home_providers(&h), vec!["a", "b", "c"]);
+
+    let fx = h.send(Command::ReorderAddons(vec![ProviderId::new("c")]));
+    assert!(fetches(&fx).is_empty());
+    assert_eq!(home_providers(&h), vec!["c", "a", "b"]);
+
+    h.send(Command::RemoveAddon(ProviderId::new("a")));
+    assert_eq!(home_providers(&h), vec!["c", "b"]);
+
+    h.send(Command::SetAddonScopes {
+        provider: ProviderId::new("b"),
+        scopes: Some(vec![ResourceKind::Stream]),
+    });
+    assert_eq!(home_providers(&h), vec!["c"]);
+
+    // Changing only the hash permission leaves the home alone.
+    h.state.touched.clear();
+    h.send(Command::SetSendVideoHash {
+        provider: ProviderId::new("c"),
+        allowed: true,
+    });
+    assert!(!h.state.touched.contains(&QueryId(1)));
+}
+
+#[test]
+fn a_home_opened_before_startup_load_gets_the_saved_providers() {
+    let mut h = Harness::new();
+    h.send(subscribe(1, QueryKind::Home));
+    let saved = duckly_ports::StoredProvider {
+        descriptor: full("a"),
+        transport_url: "https://a.example.invalid/manifest.json".to_string(),
+        enabled: true,
+        position: 0,
+        scopes: None,
+    };
+    let fx = h.msg(Msg::Loaded(duckly_ports::StoreSnapshot {
+        providers: vec![saved],
+        ..Default::default()
+    }));
+    assert_eq!(fetches(&fx).len(), 1);
+    assert_eq!(home_providers(&h), vec!["a"]);
+}

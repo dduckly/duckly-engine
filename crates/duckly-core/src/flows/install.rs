@@ -233,7 +233,7 @@ pub(crate) fn confirm(state: &mut State, preview_id: u64, now: Instant) -> Vec<E
     };
     let saved = stored(&entry);
     state.providers.insert(id.clone(), entry);
-    state.touch_addons();
+    state.providers_changed();
     let mut effects = vec![
         Effect::Persist(StoreOp::UpsertProvider(saved.clone())),
         Effect::RegisterProvider(saved),
@@ -335,7 +335,7 @@ fn refreshed(
     }
     entry.descriptor = fresh;
     let saved = stored(entry);
-    state.touch_addons();
+    state.providers_changed();
     vec![
         Effect::Persist(StoreOp::UpsertProvider(saved.clone())),
         Effect::RegisterProvider(saved),
