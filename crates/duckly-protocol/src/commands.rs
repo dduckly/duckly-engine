@@ -39,6 +39,8 @@ pub enum QueryKind {
     Continue,
     /// The user's preferences (decision 045).
     Preferences,
+    /// Saved titles, most recently added first (decision 047).
+    Library,
     /// Subtitles for one video.
     Subtitles {
         /// The video.
@@ -64,6 +66,9 @@ pub enum PlayerReport {
     Paused,
     /// Playback reached the end.
     Ended,
+    /// The user closed the player before the end (decision 046). The position is saved,
+    /// the video is not marked watched, and a gateway session is closed at once.
+    Stopped,
     /// The player failed.
     Error(String),
 }
@@ -149,6 +154,11 @@ pub enum Command {
     /// Replace the user's preferences (all fields at once). Open stream and subtitle
     /// lists are ranked again.
     SetPreferences(Preferences),
+    /// Save a title to the library. Its name and poster come from what the engine has
+    /// loaded (open details, a home row, a search). Already saved: nothing happens.
+    LibraryAdd(MediaRef),
+    /// Take a title out of the library.
+    LibraryRemove(MediaRef),
 }
 
 #[cfg(test)]
@@ -178,6 +188,15 @@ mod tests {
                     ..
                 })
             ),
+            "{parsed:?}"
+        );
+    }
+
+    #[test]
+    fn stopped_is_a_plain_player_report() {
+        let parsed: Result<Command, _> = serde_json::from_str(r#"{"player_report":"stopped"}"#);
+        assert!(
+            matches!(parsed, Ok(Command::PlayerReport(PlayerReport::Stopped))),
             "{parsed:?}"
         );
     }

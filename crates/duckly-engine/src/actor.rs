@@ -214,9 +214,13 @@ impl Actor {
                 tokio::spawn(async move { gateway.close(&session).await });
             }
             Effect::Persist(mut op) => {
-                // The core has no wall clock; continue watching orders saves by this.
-                if let StoreOp::UpsertProgress(progress) = &mut op {
-                    progress.updated_at = Some(wall_clock());
+                // The core has no wall clock; saves that need a time get it here.
+                match &mut op {
+                    StoreOp::UpsertProgress(progress) => {
+                        progress.updated_at = Some(wall_clock());
+                    }
+                    StoreOp::LibraryAdd(item) => item.added_at = Some(wall_clock()),
+                    _ => {}
                 }
                 if let Some(writer) = &self.writer {
                     let _ = writer.send(op);

@@ -8,8 +8,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use duckly_model::{
-    ContentType, MediaRef, Preferences, ProviderDescriptor, ProviderId, StreamId, Timestamp, Url,
-    VideoRef,
+    ContentType, LibraryItem, MediaRef, Preferences, ProviderDescriptor, ProviderId, StreamId,
+    Timestamp, Url, VideoRef,
 };
 use duckly_ports::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
@@ -67,6 +67,19 @@ ALTER TABLE progress ADD COLUMN updated_at INTEGER;
 CREATE TABLE preferences (
     profile TEXT PRIMARY KEY NOT NULL,
     data TEXT NOT NULL
+);
+",
+    r"
+-- Saved titles per profile (decision 047).
+CREATE TABLE library (
+    profile TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    media_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    poster TEXT,
+    added_at INTEGER,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY (profile, media_type, media_id)
 );
 ",
 ];
@@ -224,11 +237,34 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
         .optional()?
         .and_then(|json| serde_json::from_str::<Preferences>(&json).ok());
 
+    let mut stmt = conn.prepare(
+        "SELECT media_type, media_id, title, poster, added_at FROM library \
+         WHERE profile = ?1 ORDER BY seq DESC",
+    )?;
+    let library = stmt
+        .query_map(params![PROFILE], |row| {
+            Ok(LibraryItem {
+                media: MediaRef::new(
+                    ContentType::new(row.get::<_, String>(0)?),
+                    row.get::<_, String>(1)?,
+                ),
+                title: row.get(2)?,
+                poster: row
+                    .get::<_, Option<String>>(3)?
+                    .and_then(|text| Url::parse(&text).ok()),
+                added_at: row
+                    .get::<_, Option<i64>>(4)?
+                    .map(Timestamp::from_unix_millis),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
     Ok(StoreSnapshot {
         providers,
         progress,
         memory,
         preferences,
+        library,
     })
 }
 
@@ -326,6 +362,31 @@ fn apply(conn: &mut Connection, op: StoreOp) -> Result<(), StoreError> {
                 "INSERT INTO preferences (profile, data) VALUES (?1, ?2)
                  ON CONFLICT(profile) DO UPDATE SET data = excluded.data",
                 params![PROFILE, json],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::LibraryAdd(item) => {
+            // `seq` keeps the order of adding even when two items share a time stamp.
+            conn.execute(
+                "INSERT OR REPLACE INTO library
+                     (profile, media_type, media_id, title, poster, added_at, seq)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                     (SELECT COALESCE(MAX(seq), 0) + 1 FROM library WHERE profile = ?1))",
+                params![
+                    PROFILE,
+                    item.media.content_type.as_str(),
+                    item.media.id,
+                    item.title,
+                    item.poster.as_ref().map(Url::as_str),
+                    item.added_at.map(|t| t.0),
+                ],
+            )
+            .map_err(store_error)?;
+        }
+        StoreOp::LibraryRemove(media) => {
+            conn.execute(
+                "DELETE FROM library WHERE profile = ?1 AND media_type = ?2 AND media_id = ?3",
+                params![PROFILE, media.content_type.as_str(), media.id],
             )
             .map_err(store_error)?;
         }

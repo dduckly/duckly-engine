@@ -47,3 +47,5 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [043: Continue watching](043-continue-watching.md)
 - [044: What an addon offers, and where a search hit came from](044-addon-details-and-search-catalog.md)
 - [045: User preferences in the engine, presentation in the client](045-preferences.md)
+- [046: Stopping playback early, and where downloads are](046-stopped-and-download-folder.md)
+- [047: Library of saved titles](047-library.md)

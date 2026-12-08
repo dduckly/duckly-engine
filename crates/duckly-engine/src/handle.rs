@@ -194,6 +194,21 @@ impl EngineHandle {
         self.subscribe(QueryKind::Continue)
     }
 
+    /// The library: saved titles, most recently added first (`View::Library`).
+    pub fn library(&self) -> Subscription {
+        self.subscribe(QueryKind::Library)
+    }
+
+    /// Saves a title to the library.
+    pub async fn library_add(&self, media: MediaRef) -> Result<(), EngineClosed> {
+        self.dispatch(Command::LibraryAdd(media)).await
+    }
+
+    /// Takes a title out of the library.
+    pub async fn library_remove(&self, media: MediaRef) -> Result<(), EngineClosed> {
+        self.dispatch(Command::LibraryRemove(media)).await
+    }
+
     /// The user's preferences as the engine applies them (`View::Preferences`).
     pub fn preferences(&self) -> Subscription {
         self.subscribe(QueryKind::Preferences)
@@ -272,6 +287,11 @@ impl EngineHandle {
     /// kept in a memory cache, so asking again is cheap. Errors never contain the URL.
     pub async fn fetch_image(&self, url: &Url) -> Result<Bytes, ApiError> {
         self.images.fetch(url).await
+    }
+
+    /// The folder downloaded files are in; `None` without a downloads backend.
+    pub fn download_folder(&self) -> Option<std::path::PathBuf> {
+        self.downloads.folder()
     }
 
     /// Downloaded files (torrents), kept and cached. A snapshot: ask again to refresh.

@@ -109,6 +109,7 @@ pub(crate) fn reorder(state: &mut State, order: Vec<ProviderId>) -> Vec<Effect> 
 pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
     let snapshot_preferences = snapshot.preferences;
+    super::library::loaded(state, snapshot.library);
     for saved in snapshot.providers {
         effects.push(Effect::RegisterProvider(saved.clone()));
         state.providers.insert(

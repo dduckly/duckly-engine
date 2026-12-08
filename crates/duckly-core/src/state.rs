@@ -154,6 +154,8 @@ pub enum QueryData {
     Continue,
     /// The user's preferences; computed from `State::cfg`.
     Preferences,
+    /// Saved titles; computed from `State::library`.
+    Library,
 }
 
 /// A live query.
@@ -270,6 +272,8 @@ pub struct State {
     pub playing: Option<Playing>,
     /// Watch progress per video.
     pub progress: BTreeMap<VideoRef, Progress>,
+    /// Saved titles, most recently added first.
+    pub library: Vec<duckly_model::LibraryItem>,
     /// Order of continue watching: a higher number was watched more recently.
     pub recency: BTreeMap<VideoRef, u64>,
     /// Last handed-out recency number.

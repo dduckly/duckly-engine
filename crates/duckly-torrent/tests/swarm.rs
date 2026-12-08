@@ -313,6 +313,8 @@ async fn a_torrent_streams_through_the_gateway_with_seeking() {
         let expected: Vec<u8> = (0..65_536).map(byte_at).collect();
         assert_eq!(body, expected);
 
+        assert_eq!(swarm.backend.folder(), Some(swarm.client_root.clone()));
+
         // The downloads list shows what `explain_playback` explains.
         let item = swarm.backend.list().await.remove(0);
         assert!(item.watching);

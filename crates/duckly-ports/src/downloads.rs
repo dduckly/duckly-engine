@@ -33,6 +33,12 @@ pub trait Downloads: Send + Sync {
 
     /// Delete a download and its files now.
     async fn remove(&self, id: &str) -> Result<(), DownloadError>;
+
+    /// The folder the files are in, to show it or open it (decision 046). `None` when
+    /// there is nothing on disk.
+    fn folder(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Null Object: a build without downloads.

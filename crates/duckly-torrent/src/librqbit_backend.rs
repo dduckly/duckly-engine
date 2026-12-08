@@ -588,6 +588,10 @@ impl LibrqbitBackend {
 
 #[async_trait]
 impl Downloads for LibrqbitBackend {
+    fn folder(&self) -> Option<PathBuf> {
+        Some(self.inner.cfg.download_dir.clone())
+    }
+
     async fn list(&self) -> Vec<DownloadInfo> {
         let Some(session) = self.inner.session.get() else {
             return Vec::new();

@@ -1812,3 +1812,125 @@ fn subtitle_languages_order_subtitles_and_saved_ones_apply_at_start() {
     let langs: Vec<&str> = v.items.iter().map(|s| s.lang.as_str()).collect();
     assert_eq!(&langs[..2], ["sr", "en"]);
 }
+
+#[test]
+fn stopping_early_saves_the_position_and_closes_the_session_without_marking_watched() {
+    let mut h = Harness::new().with(full("a"));
+    bytes_stream(&mut h);
+    play_through_gateway(&mut h, "g1");
+    h.send(Command::PlayerReport(PlayerReport::Position {
+        position_ms: 30_000,
+        duration_ms: Some(100_000),
+    }));
+    h.advance(Duration::from_secs(1));
+    let fx = h.send(Command::PlayerReport(PlayerReport::Stopped));
+    assert!(fx.contains(&Effect::Unpublish("g1".to_string())));
+    let saved = fx.iter().find_map(|e| match e {
+        Effect::Persist(StoreOp::UpsertProgress(p)) => Some(p.clone()),
+        _ => None,
+    });
+    let saved = saved.expect("position saved");
+    assert_eq!(saved.position_ms, 30_000);
+    assert!(!saved.watched);
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, Effect::Emit(Event::Notice { .. }))),
+        "no warning"
+    );
+    assert!(h.state.playing.is_none());
+    assert!(
+        h.send(Command::PlayerReport(PlayerReport::Stopped))
+            .is_empty(),
+        "nothing is playing any more"
+    );
+}
+
+// ---- library ----------------------------------------------------------------------
+
+fn library_ids(h: &Harness, query: u64) -> Vec<(String, String)> {
+    let View::Library(v) = h.view(query) else {
+        panic!("a library view")
+    };
+    v.items.into_iter().map(|i| (i.media.id, i.title)).collect()
+}
+
+#[test]
+fn the_library_names_titles_from_what_is_loaded_newest_first() {
+    let mut h = Harness::new().with(searchable("a")).with(full("b"));
+    h.send(subscribe(9, QueryKind::Library));
+    // A search result gives tt0000001 its name.
+    let fx = h.send(subscribe(1, search("film")));
+    h.respond(req_for(&fx, "a"), catalog("a", &["tt0000001"], 0));
+    // Open details give tt9 its name and poster.
+    let fx = h.send(subscribe(2, meta("tt9")));
+    let mut show = MediaDetails::new(MediaRef::new(movie(), "tt9"), "Show", ProviderId::new("b"));
+    show.poster = Some(url("https://img.example.invalid/tt9.jpg"));
+    h.respond(
+        req_for(&fx, "b"),
+        Ok(Parsed::clean(ProviderResponse::Meta(Box::new(show)))),
+    );
+
+    let add = |id: &str| Command::LibraryAdd(MediaRef::new(movie(), id));
+    let fx = h.send(add("tt0000001"));
+    assert!(matches!(
+        fx.as_slice(),
+        [Effect::Persist(StoreOp::LibraryAdd(item))] if item.title == "Film tt0000001"
+    ));
+    let fx = h.send(add("tt9"));
+    let Some(Effect::Persist(StoreOp::LibraryAdd(item))) = fx.first() else {
+        panic!("saved")
+    };
+    assert_eq!(
+        item.poster,
+        Some(url("https://img.example.invalid/tt9.jpg"))
+    );
+    h.send(add("tt404"));
+    assert!(h.state.touched.contains(&QueryId(9)));
+    assert_eq!(
+        library_ids(&h, 9),
+        [
+            ("tt404".to_string(), "tt404".to_string()),
+            ("tt9".to_string(), "Show".to_string()),
+            ("tt0000001".to_string(), "Film tt0000001".to_string()),
+        ],
+        "newest first; unknown titles show their id"
+    );
+
+    assert!(h.send(add("tt9")).is_empty(), "already saved");
+    let fx = h.send(Command::LibraryRemove(MediaRef::new(movie(), "tt9")));
+    assert_eq!(
+        fx,
+        vec![Effect::Persist(StoreOp::LibraryRemove(MediaRef::new(
+            movie(),
+            "tt9"
+        )))]
+    );
+    assert!(
+        h.send(Command::LibraryRemove(MediaRef::new(movie(), "tt9")))
+            .is_empty()
+    );
+    assert_eq!(library_ids(&h, 9).len(), 2);
+}
+
+#[test]
+fn the_saved_library_is_there_at_start() {
+    let mut h = Harness::new();
+    let saved = |id: &str| duckly_model::LibraryItem {
+        media: MediaRef::new(movie(), id),
+        title: id.to_uppercase(),
+        poster: None,
+        added_at: None,
+    };
+    h.msg(Msg::Loaded(duckly_ports::StoreSnapshot {
+        library: vec![saved("b"), saved("a")],
+        ..Default::default()
+    }));
+    h.send(subscribe(9, QueryKind::Library));
+    assert_eq!(
+        library_ids(&h, 9),
+        [
+            ("b".to_string(), "B".to_string()),
+            ("a".to_string(), "A".to_string())
+        ]
+    );
+}

@@ -11,8 +11,8 @@ pub use commands::{Command, PlayerReport, QueryKind};
 pub use events::{ApiError, ErrorCode, Event, InstallPreview, Level, PlayHandle, PlayTarget};
 pub use views::{
     AddonOutcome, AddonView, AddonsView, ContinueItem, ContinueView, HealthState, HealthView,
-    HomeView, Loadable, MetaView, OverlapWarning, RankedStream, ScoreReason, SearchHit, SearchView,
-    ShelfView, SkipReason, StreamsView, SubtitlesView, TargetOutcome, View,
+    HomeView, LibraryView, Loadable, MetaView, OverlapWarning, RankedStream, ScoreReason,
+    SearchHit, SearchView, ShelfView, SkipReason, StreamsView, SubtitlesView, TargetOutcome, View,
 };
 
 /// Version of this API. Bumped on breaking changes.

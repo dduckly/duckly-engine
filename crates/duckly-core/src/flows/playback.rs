@@ -339,6 +339,11 @@ pub(crate) fn report(state: &mut State, report: PlayerReport, now: Instant) -> V
             effects.extend(stop_playing(state));
             effects
         }
+        PlayerReport::Stopped => {
+            let mut effects = save(state, &video, now);
+            effects.extend(stop_playing(state));
+            effects
+        }
         PlayerReport::Error(message) => {
             let mut effects = vec![Effect::Emit(Event::Notice {
                 level: Level::Warning,

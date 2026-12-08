@@ -3,6 +3,7 @@
 pub(crate) mod addons;
 pub(crate) mod catalogs;
 pub(crate) mod install;
+pub(crate) mod library;
 pub(crate) mod meta;
 pub(crate) mod playback;
 pub(crate) mod preferences;

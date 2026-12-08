@@ -10,6 +10,8 @@
 //!   addon hash <provider-id> on|off
 //!   home
 //!   prefs
+//!   library
+//!   library add|remove <type> <id>
 //!   prefs quality 2160p|1080p|720p|480p|auto
 //!   prefs subs|audio <lang,lang...>|none
 //!   image <url>
@@ -46,6 +48,8 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   home                               the first items of every feed
   continue                           started, unfinished videos, most recent first
   prefs                              preferences the engine ranks by
+  library                            saved titles, newest first
+  library add|remove <type> <id>     save a title, or take it out
   prefs quality 2160p|1080p|720p|480p|auto
                                      streams at this quality come first
   prefs subs|audio <lang,lang...>|none
@@ -294,6 +298,34 @@ async fn prefs(h: &EngineHandle, change: impl FnOnce(&mut Preferences) -> Res) -
         );
         println!("subtitles  {}", langs(&p.subtitle_langs));
         println!("audio      {}", langs(&p.audio_langs));
+    }
+    Ok(())
+}
+
+/// Prints the library once `change` (a title and whether it is in) shows in it.
+async fn library(h: &EngineHandle, change: Option<(MediaRef, bool)>) -> Res {
+    let mut sub = h.library();
+    let view = settle(&mut sub, |v: &View| match (v, &change) {
+        (View::Library(l), Some((media, inside))) => {
+            l.items.iter().any(|i| i.media == *media) == *inside
+        }
+        (View::Library(_), None) => true,
+        _ => false,
+    })
+    .await;
+    let Some(View::Library(v)) = view.as_deref() else {
+        return Ok(());
+    };
+    if v.items.is_empty() {
+        println!("the library is empty: library add <type> <id>");
+    }
+    for item in &v.items {
+        println!(
+            "{:<8} {:<18} {}",
+            item.media.content_type.as_str(),
+            item.media.id,
+            item.title
+        );
     }
     Ok(())
 }
@@ -587,6 +619,17 @@ async fn run() -> Res {
             h.dispatch(cmd).await.map_err(Into::into)
         }
         ["prefs"] => prefs(&h, |_| Ok(())).await,
+        ["library"] => library(&h, None).await,
+        ["library", op @ ("add" | "remove"), ty, id] => {
+            let media = MediaRef::new(ContentType::new(*ty), *id);
+            let add = *op == "add";
+            if add {
+                h.library_add(media.clone()).await?;
+            } else {
+                h.library_remove(media.clone()).await?;
+            }
+            library(&h, Some((media, add))).await
+        }
         ["prefs", "quality", q] => {
             let quality = match *q {
                 "auto" => None,

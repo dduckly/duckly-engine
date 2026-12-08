@@ -212,6 +212,7 @@ pub fn view_with(state: &State, id: QueryId, now: Instant, rankers: &Rankers) ->
         QueryData::Addons => View::Addons(addons_view(state, now)),
         QueryData::Continue => View::Continue(crate::flows::watching::view(state)),
         QueryData::Preferences => View::Preferences(state.cfg.preferences()),
+        QueryData::Library => View::Library(crate::flows::library::view(state)),
         QueryData::Search { text, results } => View::Search(SearchView {
             query: text.clone(),
             hits: rank_hits(

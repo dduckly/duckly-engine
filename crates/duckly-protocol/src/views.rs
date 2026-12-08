@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use duckly_model::{
-    CatalogDescriptor, ContentType, FailureKind, MediaDetails, MediaPreview, MediaRef,
+    CatalogDescriptor, ContentType, FailureKind, LibraryItem, MediaDetails, MediaPreview, MediaRef,
     NotEligibleReason, Preferences, ProviderId, ResourceKind, StreamCandidate, SubtitleCandidate,
     Unsupported, Url, VideoRef,
 };
@@ -317,6 +317,14 @@ pub struct ContinueView {
     pub items: Vec<ContinueItem>,
 }
 
+/// The library: saved titles, most recently added first. Movies and series are told
+/// apart by `media.content_type`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryView {
+    /// The saved titles.
+    pub items: Vec<LibraryItem>,
+}
+
 /// Any view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -340,4 +348,6 @@ pub enum View {
     Continue(ContinueView),
     /// The user's preferences.
     Preferences(Preferences),
+    /// See `LibraryView`.
+    Library(LibraryView),
 }

@@ -742,6 +742,10 @@ struct FakeDownloads {
 
 #[async_trait]
 impl duckly_ports::Downloads for FakeDownloads {
+    fn folder(&self) -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from("/data/torrents"))
+    }
+
     async fn list(&self) -> Vec<duckly_model::DownloadInfo> {
         let film = duckly_model::DownloadInfo {
             id: "abc".to_string(),
@@ -815,6 +819,7 @@ async fn without_a_downloads_backend_there_is_nothing_to_manage() {
     let engine = engine_with(None).await;
     let h = engine.handle();
     assert!(h.downloads().await.is_empty());
+    assert_eq!(h.download_folder(), None);
     let error = h.set_keep("abc", true).await.expect_err("nothing to keep");
     assert_eq!(error.code, duckly_protocol::ErrorCode::InvalidInput);
     engine.shutdown().await;
@@ -827,6 +832,10 @@ async fn the_handle_passes_downloads_through_and_maps_errors() {
     let h = engine.handle();
     let list = h.downloads().await;
     assert_eq!(list.first().and_then(|d| d.title.as_deref()), Some("Film"));
+    assert_eq!(
+        h.download_folder(),
+        Some(std::path::PathBuf::from("/data/torrents"))
+    );
     h.set_keep("abc", false).await.expect("ok");
     h.remove_download("abc").await.expect("ok");
     assert_eq!(
@@ -958,4 +967,44 @@ async fn preferences_go_through_the_handle_and_are_saved() {
     engine.shutdown().await;
     let ops = store.ops.lock().expect("lock");
     assert!(ops.contains(&StoreOp::SetPreferences(wanted)));
+}
+
+#[tokio::test]
+async fn the_library_goes_through_the_handle_and_saves_carry_a_time() {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot::default(),
+        ops: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::builder()
+        .store(store.clone())
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }))
+        .build()
+        .await
+        .expect("engine starts");
+    let handle = engine.handle();
+    let mut library = handle.library();
+    let media = MediaRef::new(ContentType::movie(), "tt1");
+    handle
+        .library_add(media.clone())
+        .await
+        .expect("engine runs");
+    library
+        .wait_until(|v| matches!(v, View::Library(l) if l.items.len() == 1))
+        .await
+        .expect("the view follows");
+    handle.library_remove(media).await.expect("engine runs");
+    library
+        .wait_until(|v| matches!(v, View::Library(l) if l.items.is_empty()))
+        .await
+        .expect("and again");
+    drop(library);
+    engine.shutdown().await;
+    let ops = store.ops.lock().expect("lock");
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        StoreOp::LibraryAdd(item) if item.added_at.is_some_and(|t| t.0 > 0)
+    )));
+    assert!(ops.iter().any(|op| matches!(op, StoreOp::LibraryRemove(_))));
 }

@@ -1,8 +1,8 @@
 //! One test suite, run against every `Store` implementation.
 
 use duckly_model::{
-    ContentType, LangTag, MediaRef, Preferences, ProviderDescriptor, ProviderFlags, ProviderId,
-    ProviderKind, Resolution, StreamId, Timestamp, Url, VideoRef,
+    ContentType, LangTag, LibraryItem, MediaRef, Preferences, ProviderDescriptor, ProviderFlags,
+    ProviderId, ProviderKind, Resolution, StreamId, Timestamp, Url, VideoRef,
 };
 use duckly_ports::{Progress, Store, StoreOp, StoredProvider, StreamMemory};
 use futures::executor::block_on;
@@ -141,6 +141,42 @@ fn contract(store: &dyn Store) {
     );
     continue_watching_fields(store);
     preferences(store);
+    library(store);
+}
+
+/// Newest first; adding again moves an item to the front; removing takes it out.
+fn library(store: &dyn Store) {
+    let item = |id: &str| LibraryItem {
+        media: MediaRef::new(ContentType::new("series"), id),
+        title: format!("Show {id}"),
+        poster: Some(Url::parse("https://img.example.invalid/p.jpg").expect("url")),
+        added_at: Some(Timestamp::from_unix_millis(5)),
+    };
+    let ids = |store: &dyn Store| -> Vec<String> {
+        block_on(store.load_snapshot())
+            .expect("load")
+            .library
+            .into_iter()
+            .map(|i| i.media.id)
+            .collect()
+    };
+    assert!(ids(store).is_empty());
+    apply(store, StoreOp::LibraryAdd(item("a")));
+    apply(store, StoreOp::LibraryAdd(item("b")));
+    apply(store, StoreOp::LibraryAdd(item("c")));
+    assert_eq!(ids(store), ["c", "b", "a"]);
+    apply(store, StoreOp::LibraryAdd(item("a")));
+    assert_eq!(ids(store), ["a", "c", "b"]);
+    apply(
+        store,
+        StoreOp::LibraryRemove(MediaRef::new(ContentType::new("series"), "c")),
+    );
+    assert_eq!(ids(store), ["a", "b"]);
+    let first = block_on(store.load_snapshot())
+        .expect("load")
+        .library
+        .remove(0);
+    assert_eq!(first, item("a"), "every field survives");
 }
 
 /// Preferences start unsaved and the last save wins.
