@@ -6,6 +6,28 @@ use std::collections::BTreeMap;
 use duckly_model::{MediaPreview, ProviderId};
 use duckly_protocol::SearchHit;
 
+/// One catalog's search results, in the provider's order.
+#[derive(Debug, Clone, Copy)]
+pub struct SearchList<'a> {
+    /// Catalog id.
+    pub catalog_id: &'a str,
+    /// Catalog name.
+    pub catalog_name: &'a str,
+    /// The results.
+    pub items: &'a [MediaPreview],
+}
+
+impl<'a> SearchList<'a> {
+    /// Results from a catalog whose name is its id.
+    pub fn unnamed(catalog_id: &'a str, items: &'a [MediaPreview]) -> Self {
+        Self {
+            catalog_id,
+            catalog_name: catalog_id,
+            items,
+        }
+    }
+}
+
 /// Same item from different providers: IMDb, TMDB and Kitsu ids are global;
 /// any other id is only unique within its provider.
 fn canonical_key(preview: &MediaPreview) -> String {
@@ -84,18 +106,24 @@ fn match_score(title: &str, query: &str) -> (u8, u32) {
 /// usually sort by relevance); `position` gives provider priority.
 pub fn rank_hits<'a>(
     query: &str,
-    results: impl Iterator<Item = &'a [MediaPreview]>,
+    results: impl Iterator<Item = SearchList<'a>>,
     position: impl Fn(&ProviderId) -> u32,
 ) -> Vec<SearchHit> {
-    // Remember where each item stood in its provider's list.
-    let mut all: Vec<(usize, &MediaPreview)> =
-        results.flat_map(|list| list.iter().enumerate()).collect();
+    // Remember where each item stood in its provider's list, and which catalog it is from.
+    let mut all: Vec<(usize, &MediaPreview, SearchList<'a>)> = results
+        .flat_map(|list| {
+            list.items
+                .iter()
+                .enumerate()
+                .map(move |(rank, p)| (rank, p, list))
+        })
+        .collect();
     // Best provider first, so its entry is the one shown for duplicates.
-    all.sort_by_key(|(rank, p)| (position(&p.provider), p.provider.clone(), *rank));
+    all.sort_by_key(|(rank, p, _)| (position(&p.provider), p.provider.clone(), *rank));
 
     let mut merged: BTreeMap<String, (usize, SearchHit)> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
-    for (rank, preview) in all {
+    for (rank, preview, list) in all {
         let key = canonical_key(preview);
         match merged.get_mut(&key) {
             Some((best_rank, hit)) => {
@@ -116,6 +144,8 @@ pub fn rank_hits<'a>(
                             poster: preview.poster.clone(),
                             year_text: preview.year_text.clone(),
                             provider: preview.provider.clone(),
+                            catalog_id: list.catalog_id.to_string(),
+                            catalog_name: list.catalog_name.to_string(),
                             also_from: Vec::new(),
                         },
                     ),
@@ -173,7 +203,15 @@ mod tests {
         ];
         let hits = rank_hits(
             "example film",
-            [a.as_slice(), b.as_slice()].into_iter(),
+            [
+                SearchList::unnamed("top", &a),
+                SearchList {
+                    catalog_id: "pop",
+                    catalog_name: "Popular",
+                    items: &b,
+                },
+            ]
+            .into_iter(),
             pos,
         );
         assert_eq!(hits.len(), 2);
@@ -181,6 +219,14 @@ mod tests {
             .first()
             .map(|h| (h.provider.as_str(), h.also_from.clone()));
         assert_eq!(first, Some(("a", vec![ProviderId::new("b")])));
+        let second = hits
+            .get(1)
+            .map(|h| (h.catalog_id.as_str(), h.catalog_name.as_str()));
+        assert_eq!(
+            second,
+            Some(("pop", "Popular")),
+            "each hit names its catalog"
+        );
     }
 
     #[test]
@@ -191,7 +237,11 @@ mod tests {
             preview("a", "tt1", "Example"),
             preview("a", "tt4", "Unrelated Thing"),
         ];
-        let hits = rank_hits("example", std::iter::once(list.as_slice()), pos);
+        let hits = rank_hits(
+            "example",
+            std::iter::once(SearchList::unnamed("c", &list)),
+            pos,
+        );
         let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -206,7 +256,11 @@ mod tests {
             preview("a", "tt2", "The Matrix Defence"),
             preview("a", "tt3", "The Matrix"),
         ];
-        let hits = rank_hits("the matrix", std::iter::once(list.as_slice()), pos);
+        let hits = rank_hits(
+            "the matrix",
+            std::iter::once(SearchList::unnamed("c", &list)),
+            pos,
+        );
         let titles: Vec<&str> = hits.iter().map(|h| h.title.as_str()).collect();
         assert_eq!(
             titles,

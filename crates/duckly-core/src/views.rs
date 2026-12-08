@@ -13,8 +13,8 @@ use duckly_protocol::{
 use crate::flows::install::stream_signatures;
 use crate::flows::meta;
 use crate::rank::{
-    AttributeParser, DefaultAttributeParser, Scorer, default_scorers, rank_hits, rank_streams,
-    rank_subtitles,
+    AttributeParser, DefaultAttributeParser, Scorer, SearchList, default_scorers, rank_hits,
+    rank_streams, rank_subtitles,
 };
 use crate::{Health, Query, QueryData, Shelf, State, Target};
 
@@ -77,6 +77,79 @@ fn shelf_view(target: &Target, shelf: &Shelf, query: &Query) -> ShelfView {
     }
 }
 
+/// Resources in manifest order, without repeats; catalogs count as `Catalog`.
+fn resources_of(d: &duckly_model::ProviderDescriptor) -> Vec<duckly_model::ResourceKind> {
+    let mut out: Vec<duckly_model::ResourceKind> = Vec::new();
+    let catalogs = (!d.catalogs.is_empty()).then_some(duckly_model::ResourceKind::Catalog);
+    for resource in d
+        .capabilities
+        .iter()
+        .map(|c| c.resource.clone())
+        .chain(catalogs)
+    {
+        if !out.contains(&resource) {
+            out.push(resource);
+        }
+    }
+    out
+}
+
+/// Content types of capabilities and catalogs, without repeats.
+fn types_of(d: &duckly_model::ProviderDescriptor) -> Vec<duckly_model::ContentType> {
+    let mut out: Vec<duckly_model::ContentType> = Vec::new();
+    let all = d
+        .capabilities
+        .iter()
+        .flat_map(|c| c.types.iter())
+        .chain(d.catalogs.iter().map(|c| &c.content_type));
+    for ty in all {
+        if !out.contains(ty) {
+            out.push(ty.clone());
+        }
+    }
+    out
+}
+
+/// The Stremio settings page: the manifest URL with `/manifest.json` replaced by
+/// `/configure`. Only for addons that say they have one.
+fn configure_url(entry: &crate::ProviderEntry) -> Option<duckly_model::Url> {
+    let flags = &entry.descriptor.flags;
+    if !(flags.configurable || flags.configuration_required) {
+        return None;
+    }
+    let base = entry.transport_url.strip_suffix("/manifest.json")?;
+    duckly_model::Url::parse(&format!("{base}/configure")).ok()
+}
+
+/// Names the catalog behind a search target; a removed provider leaves only the id.
+fn search_list<'a>(
+    state: &'a State,
+    target: &'a crate::Target,
+    items: &'a [duckly_model::MediaPreview],
+) -> SearchList<'a> {
+    let catalog = state.providers.get(&target.provider).and_then(|entry| {
+        entry
+            .descriptor
+            .catalogs
+            .iter()
+            .find(|c| crate::flows::catalogs::catalog_key(c) == target.key)
+    });
+    match catalog {
+        Some(c) => SearchList {
+            catalog_id: &c.catalog_id,
+            catalog_name: &c.name,
+            items,
+        },
+        None => {
+            let id = target
+                .key
+                .split_once('/')
+                .map_or(target.key.as_str(), |(_, id)| id);
+            SearchList::unnamed(id, items)
+        }
+    }
+}
+
 fn addons_view(state: &State, now: Instant) -> AddonsView {
     let providers = state
         .providers_by_priority()
@@ -94,6 +167,14 @@ fn addons_view(state: &State, now: Instant) -> AddonsView {
                 .health
                 .get(&entry.descriptor.id)
                 .map_or_else(|| Health::default().view(now), |h| h.view(now)),
+            description: entry.descriptor.description.clone(),
+            logo: entry.descriptor.logo.clone(),
+            resources: resources_of(&entry.descriptor),
+            types: types_of(&entry.descriptor),
+            catalogs: entry.descriptor.catalogs.clone(),
+            configurable: entry.descriptor.flags.configurable,
+            configuration_required: entry.descriptor.flags.configuration_required,
+            configure_url: configure_url(entry),
         })
         .collect();
 
@@ -129,9 +210,16 @@ pub fn view_with(state: &State, id: QueryId, now: Instant, rankers: &Rankers) ->
     let position = |p: &duckly_model::ProviderId| state.position_of(p);
     let view = match &query.data {
         QueryData::Addons => View::Addons(addons_view(state, now)),
+        QueryData::Continue => View::Continue(crate::flows::watching::view(state)),
         QueryData::Search { text, results } => View::Search(SearchView {
             query: text.clone(),
-            hits: rank_hits(text, results.values().map(Vec::as_slice), position),
+            hits: rank_hits(
+                text,
+                results
+                    .iter()
+                    .map(|(t, items)| search_list(state, t, items)),
+                position,
+            ),
             outcomes: outcomes(state, query),
             complete,
         }),

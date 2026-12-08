@@ -368,6 +368,36 @@ async fn a_slow_client_without_headers_is_dropped() {
 }
 
 #[tokio::test]
+async fn connections_past_the_limit_are_closed_and_the_slot_comes_back() {
+    let gateway = LoopbackGateway::new(GatewayConfig {
+        max_connections: 1,
+        header_timeout: Duration::from_millis(300),
+        ..GatewayConfig::default()
+    });
+    let published = publish(&gateway, Pattern::new(10), "a.mkv").await;
+    let port = published.url.port().expect("port");
+
+    // The first connection takes the only slot and sends nothing yet.
+    let _first = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut second = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), second.read_to_end(&mut answer)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "the second connection is closed at once"
+    );
+
+    // The first one times out without headers; its slot is free again.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(get(&published, "").await.status, 200);
+}
+
+#[tokio::test]
 async fn dropping_the_gateway_stops_listening() {
     let gateway = LoopbackGateway::default();
     let published = publish(&gateway, Pattern::new(10), "a.mkv").await;

@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use duckly_model::{
-    ContentType, FailureKind, MediaDetails, MediaPreview, MediaRef, NotEligibleReason, ProviderId,
-    ResourceKind, StreamCandidate, SubtitleCandidate, Unsupported, Url,
+    CatalogDescriptor, ContentType, FailureKind, MediaDetails, MediaPreview, MediaRef,
+    NotEligibleReason, ProviderId, ResourceKind, StreamCandidate, SubtitleCandidate, Unsupported,
+    Url, VideoRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -100,6 +101,10 @@ pub struct SearchHit {
     pub year_text: Option<String>,
     /// Provider whose entry is shown.
     pub provider: ProviderId,
+    /// Id of that provider's catalog the entry came from (decision 044).
+    pub catalog_id: String,
+    /// Name of that catalog, e.g. `Popular`.
+    pub catalog_name: String,
     /// Other providers that returned the same item.
     pub also_from: Vec<ProviderId>,
 }
@@ -247,6 +252,23 @@ pub struct AddonView {
     pub send_video_hash: bool,
     /// How it is doing.
     pub health: HealthView,
+    /// Short description from the manifest (decision 044).
+    pub description: Option<String>,
+    /// Logo; load it with `fetch_image`, like posters.
+    pub logo: Option<Url>,
+    /// What it serves, in manifest order, without repeats.
+    pub resources: Vec<ResourceKind>,
+    /// Content types it handles, without repeats.
+    pub types: Vec<ContentType>,
+    /// Its catalogs. Those with role `Feed` or `Searchable` are rows on Home.
+    pub catalogs: Vec<CatalogDescriptor>,
+    /// Has a settings page.
+    pub configurable: bool,
+    /// Must be set up on its settings page before it works.
+    pub configuration_required: bool,
+    /// The settings page, `<base>/configure`, when it has one. Contains the addon's
+    /// token like its manifest URL: open it in the browser, never log it.
+    pub configure_url: Option<Url>,
 }
 
 /// Several enabled providers serve the same streams.
@@ -269,6 +291,32 @@ pub struct AddonsView {
     pub overlap: Vec<OverlapWarning>,
 }
 
+/// One started, unfinished item: the video watched most recently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinueItem {
+    /// The item, to open its details.
+    pub media: MediaRef,
+    /// The video to play on.
+    pub video: VideoRef,
+    /// Title of the item (the media id when it was played without its details open).
+    pub title: String,
+    /// Title of the video inside the item, e.g. the episode name.
+    pub video_title: Option<String>,
+    /// Poster of the item.
+    pub poster: Option<Url>,
+    /// Where playback stopped.
+    pub position_ms: u64,
+    /// Length, when the player reported it.
+    pub duration_ms: Option<u64>,
+}
+
+/// Continue watching: started and not finished, most recently watched first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinueView {
+    /// One entry per item.
+    pub items: Vec<ContinueItem>,
+}
+
 /// Any view.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -288,4 +336,6 @@ pub enum View {
     Streams(StreamsView),
     /// See `SubtitlesView`.
     Subtitles(SubtitlesView),
+    /// See `ContinueView`.
+    Continue(ContinueView),
 }

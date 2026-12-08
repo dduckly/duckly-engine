@@ -95,6 +95,8 @@ fn descriptor(id: &str) -> ProviderDescriptor {
         id: ProviderId::new(id),
         name: id.to_string(),
         version: "1.0.0".to_string(),
+        description: None,
+        logo: None,
         kind: ProviderKind::StremioAddon,
         capabilities: vec![
             Capability {
@@ -741,7 +743,7 @@ struct FakeDownloads {
 #[async_trait]
 impl duckly_ports::Downloads for FakeDownloads {
     async fn list(&self) -> Vec<duckly_model::DownloadInfo> {
-        vec![duckly_model::DownloadInfo {
+        let film = duckly_model::DownloadInfo {
             id: "abc".to_string(),
             title: Some("Film".to_string()),
             name: None,
@@ -753,7 +755,21 @@ impl duckly_ports::Downloads for FakeDownloads {
             seeding: false,
             paused: false,
             watching: true,
-        }]
+            activity: duckly_model::DownloadActivity {
+                peers: 3,
+                read_at: Some(4),
+                ..Default::default()
+            },
+        };
+        let other = duckly_model::DownloadInfo {
+            id: "def".to_string(),
+            title: Some("Other".to_string()),
+            watching: false,
+            kept: false,
+            activity: Default::default(),
+            ..film.clone()
+        };
+        vec![film, other]
     }
     async fn set_keep(&self, id: &str, keep: bool) -> Result<(), duckly_ports::DownloadError> {
         self.calls
@@ -824,4 +840,88 @@ async fn the_handle_passes_downloads_through_and_maps_errors() {
     let failed = h.set_seeding("other", true).await.expect_err("failed");
     assert_eq!(failed.code, duckly_protocol::ErrorCode::ProviderFailed);
     engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn explain_playback_shows_only_the_download_being_watched() {
+    let engine = engine_with(Some(Arc::new(FakeDownloads::default()))).await;
+    let text = engine.handle().explain_playback().await;
+    assert!(text.contains("Download \"Film\" (abc)"), "{text}");
+    assert!(
+        text.contains("3 connected") && text.contains("player at  4 B"),
+        "{text}"
+    );
+    assert!(!text.contains("Other"), "{text}");
+    engine.shutdown().await;
+
+    let engine = engine_with(None).await;
+    let text = engine.handle().explain_playback().await;
+    assert!(text.contains("nothing is downloading"), "{text}");
+    engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn continue_watching_comes_through_the_handle_and_saves_carry_a_time() {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot {
+            providers: vec![stored("stremio:a", 0)],
+            ..StoreSnapshot::default()
+        },
+        ops: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::builder()
+        .store(store.clone())
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }))
+        .resolver(Arc::new(BytesResolver))
+        .gateway(Arc::new(LoopbackGateway::default()))
+        .build()
+        .await
+        .expect("engine starts");
+    let handle = engine.handle();
+    let video = duckly_model::VideoRef::new(ContentType::movie(), "tt0000001");
+    let mut streams = handle.streams(video.clone());
+    streams
+        .wait_until(|v| matches!(v, View::Streams(s) if !s.items.is_empty()))
+        .await
+        .expect("a stream");
+    handle
+        .prepare_playback(duckly_model::StreamId::new("s1"), video.clone())
+        .await
+        .expect("playable");
+    handle
+        .report(duckly_protocol::PlayerReport::Position {
+            position_ms: 42_000,
+            duration_ms: Some(100_000),
+        })
+        .await
+        .expect("engine runs");
+
+    let mut watching = handle.continue_watching();
+    let view = watching
+        .wait_until(|v| matches!(v, View::Continue(c) if !c.items.is_empty()))
+        .await
+        .expect("an item");
+    let View::Continue(view) = view.as_ref() else {
+        panic!("a continue view")
+    };
+    assert_eq!(view.items[0].video, video);
+    assert_eq!(view.items[0].position_ms, 42_000);
+
+    drop((streams, watching));
+    engine.shutdown().await;
+    let ops = store.ops.lock().expect("lock");
+    let saves: Vec<&duckly_ports::Progress> = ops
+        .iter()
+        .filter_map(|op| match op {
+            StoreOp::UpsertProgress(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert!(!saves.is_empty(), "progress was saved");
+    assert!(
+        saves.iter().all(|p| p.updated_at.is_some_and(|t| t.0 > 0)),
+        "the engine stamps every save"
+    );
 }

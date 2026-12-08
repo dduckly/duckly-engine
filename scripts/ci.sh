@@ -9,7 +9,8 @@ echo "==> clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "==> test"
-cargo test --workspace
+# The swarm tests must run here, not skip (they skip only without IPv6).
+DUCKLY_REQUIRE_SWARM="${DUCKLY_REQUIRE_SWARM:-1}" cargo test --workspace
 
 echo "==> doc"
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

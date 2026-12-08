@@ -6,6 +6,7 @@ pub(crate) mod install;
 pub(crate) mod meta;
 pub(crate) mod playback;
 pub(crate) mod streams;
+pub(crate) mod watching;
 
 use std::time::{Duration, Instant};
 

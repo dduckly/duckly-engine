@@ -8,6 +8,7 @@ use duckly_ports::{
 };
 use duckly_protocol::{ApiError, ErrorCode, Event, Level, PlayHandle, PlayTarget, PlayerReport};
 
+use super::watching;
 use crate::rank::unsupported_of;
 use crate::{Effect, PendingPlay, Playing, QueryData, SharedSource, State};
 
@@ -235,6 +236,17 @@ fn ready(
         binge_group: pending.stream.hints.binge_group.clone(),
     };
     state.memory.push(memory.clone());
+    // Continue watching learns what this video belongs to while the details are open.
+    let mut progress = state
+        .progress
+        .get(&pending.video)
+        .cloned()
+        .unwrap_or_else(|| Progress::new(pending.video.clone()));
+    watching::fill_from_details(state, &mut progress);
+    state
+        .progress
+        .insert(pending.video.clone(), progress.clone());
+    watching::bump(state, &pending.video);
     state.playing = Some(Playing {
         video: pending.video,
         last_saved: None,
@@ -246,6 +258,7 @@ fn ready(
             handle,
         }),
         Effect::Persist(StoreOp::RememberStream(memory)),
+        Effect::Persist(StoreOp::UpsertProgress(progress)),
     ];
     effects.extend(replaced);
     effects
@@ -266,16 +279,12 @@ fn set_watched(state: &mut State, video: &VideoRef, watched: bool) -> Vec<Effect
     let progress = state
         .progress
         .entry(video.clone())
-        .or_insert_with(|| Progress {
-            video: video.clone(),
-            position_ms: 0,
-            duration_ms: None,
-            watched: false,
-        });
+        .or_insert_with(|| Progress::new(video.clone()));
     if progress.watched == watched {
         return Vec::new();
     }
     progress.watched = watched;
+    watching::touch(state);
     vec![Effect::Persist(StoreOp::SetWatched {
         video: video.clone(),
         watched,
@@ -299,12 +308,7 @@ pub(crate) fn report(state: &mut State, report: PlayerReport, now: Instant) -> V
             let progress = state
                 .progress
                 .entry(video.clone())
-                .or_insert_with(|| Progress {
-                    video: video.clone(),
-                    position_ms: 0,
-                    duration_ms: None,
-                    watched: false,
-                });
+                .or_insert_with(|| Progress::new(video.clone()));
             progress.position_ms = position_ms;
             progress.duration_ms = duration_ms.or(progress.duration_ms);
             let past_threshold = progress.duration_ms.is_some_and(|d| {
@@ -313,6 +317,7 @@ pub(crate) fn report(state: &mut State, report: PlayerReport, now: Instant) -> V
                         >= d.saturating_mul(state.cfg.watched_percent)
             });
 
+            watching::bump(state, &video);
             let interval = state.cfg.progress_interval;
             let due = playing
                 .last_saved

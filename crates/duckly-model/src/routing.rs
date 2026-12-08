@@ -105,6 +105,8 @@ mod tests {
             id: ProviderId::new("p"),
             name: "p".to_string(),
             version: "1".to_string(),
+            description: None,
+            logo: None,
             kind: ProviderKind::StremioAddon,
             capabilities,
             catalogs: Vec::new(),

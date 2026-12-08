@@ -35,6 +35,8 @@ pub enum QueryKind {
     Meta(MediaRef),
     /// Playable sources for one video, ranked.
     Streams(VideoRef),
+    /// Videos started but not finished, most recent first (decision 043).
+    Continue,
     /// Subtitles for one video.
     Subtitles {
         /// The video.
@@ -155,6 +157,22 @@ mod tests {
         let parsed: Result<Command, _> = serde_json::from_str(json);
         assert!(
             matches!(parsed, Ok(Command::PreparePlayback { keep: false, .. })),
+            "{parsed:?}"
+        );
+    }
+
+    #[test]
+    fn continue_watching_is_a_plain_query_kind() {
+        let json = r#"{"subscribe":{"id":7,"kind":"continue"}}"#;
+        let parsed: Result<Command, _> = serde_json::from_str(json);
+        assert!(
+            matches!(
+                parsed,
+                Ok(Command::Subscribe {
+                    kind: QueryKind::Continue,
+                    ..
+                })
+            ),
             "{parsed:?}"
         );
     }

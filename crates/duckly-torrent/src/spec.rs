@@ -147,7 +147,8 @@ mod tests {
         let spec = TorrentSpec::from_source(
             &torrent(&[
                 "tracker:udp://tracker.example.com:1337/announce",
-                "tracker:https://t.example.org/announce",
+                "tracker:https://t.example.org/announce", // HTTP: remote gets UDP only
+                "tracker:udp://t.example.org:80/announce",
                 "tracker:udp://tracker.example.com:1337/announce", // duplicate
                 "tracker:http://192.168.1.1:6969/announce",        // LAN
                 "tracker:udp://127.0.0.1:1/announce",              // loopback
@@ -164,10 +165,10 @@ mod tests {
             kept,
             [
                 "udp://tracker.example.com:1337/announce",
-                "https://t.example.org/announce"
+                "udp://t.example.org:80/announce"
             ]
         );
-        assert_eq!(spec.dropped, 5);
+        assert_eq!(spec.dropped, 6);
     }
 
     #[test]

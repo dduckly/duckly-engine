@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use duckly::model::{ContentType, MediaRef, ProviderId, ResourceKind, VideoRef};
 use duckly::protocol::{Command, Loadable, View};
-use duckly::{EngineHandle, Options, Playback, Subscription};
+use duckly::{EngineHandle, Options, Playback, Subscription, human_bytes};
 
 const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   addon add <manifest-url> [--yes] [--local]
@@ -39,6 +39,7 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
                                      which requests it may receive
   addon hash <provider-id> on|off    may it receive the video file hash
   home                               the first items of every feed
+  continue                           started, unfinished videos, most recent first
   image <url>                        fetch an image the way the app does (size check)
   downloads                          downloaded (torrent) files, kept and cached
   downloads keep <id> on|off         keep after watching, or return to the cache
@@ -130,6 +131,9 @@ async fn addon_list(h: &EngineHandle) -> Res {
         if p.send_video_hash {
             notes.push("gets file hash".to_string());
         }
+        if p.configuration_required {
+            notes.push("needs setup on its configure page".to_string());
+        }
         let notes = if notes.is_empty() {
             String::new()
         } else {
@@ -141,6 +145,19 @@ async fn addon_list(h: &EngineHandle) -> Res {
             p.name,
             p.version,
             p.health.state
+        );
+        let serves: Vec<String> = p
+            .resources
+            .iter()
+            .map(|r| format!("{r:?}").to_lowercase())
+            .collect();
+        let types: Vec<&str> = p.types.iter().map(|t| t.as_str()).collect();
+        println!(
+            "    {}  ({} · {}, {} catalogs)",
+            p.description.as_deref().unwrap_or("-"),
+            serves.join(","),
+            types.join(","),
+            p.catalogs.len()
         );
     }
     for w in &v.overlap {
@@ -172,17 +189,6 @@ fn parse_scopes(text: &str) -> Result<Option<Vec<ResourceKind>>, Box<dyn Error>>
     Ok(Some(out))
 }
 
-fn human(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS.get(unit).unwrap_or(&"B"))
-}
-
 async fn downloads(h: &EngineHandle) -> Res {
     let list = h.downloads().await;
     if list.is_empty() {
@@ -193,7 +199,7 @@ async fn downloads(h: &EngineHandle) -> Res {
         let progress = if d.complete {
             "complete".to_string()
         } else {
-            format!("{} of {}", human(d.downloaded), human(d.size))
+            format!("{} of {}", human_bytes(d.downloaded), human_bytes(d.size))
         };
         let mut notes = vec![if d.kept { "kept" } else { "cache" }];
         if d.seeding {
@@ -204,10 +210,21 @@ async fn downloads(h: &EngineHandle) -> Res {
         if d.watching {
             notes.push("watching");
         }
+        let a = &d.activity;
+        let live = if a.peers > 0 {
+            format!(
+                "  {} peers, down {}/s, up {}/s",
+                a.peers,
+                human_bytes(a.down_rate),
+                human_bytes(a.up_rate)
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "{}  {name}  {progress}  up {}  [{}]",
+            "{}  {name}  {progress}  up {}{live}  [{}]",
             d.id,
-            human(d.uploaded),
+            human_bytes(d.uploaded),
             notes.join(", ")
         );
     }
@@ -225,6 +242,37 @@ async fn image(h: &EngineHandle, url: &str) -> Res {
         _ => "other",
     };
     println!("image: {} bytes ({kind})", bytes.len());
+    Ok(())
+}
+
+async fn continue_watching(h: &EngineHandle) -> Res {
+    let mut sub = h.continue_watching();
+    let view = settle(&mut sub, |v: &View| matches!(v, View::Continue(_))).await;
+    let Some(View::Continue(v)) = view.as_deref() else {
+        return Ok(());
+    };
+    if v.items.is_empty() {
+        println!("nothing to continue: the player has not reported a position yet");
+    }
+    for item in &v.items {
+        let at = item.position_ms / 1000;
+        let of = item
+            .duration_ms
+            .map(|d| format!(" of {}:{:02}", d / 60_000, (d / 1000) % 60))
+            .unwrap_or_default();
+        let episode = item
+            .video_title
+            .as_deref()
+            .map(|t| format!(" - {t}"))
+            .unwrap_or_default();
+        println!(
+            "{:<18} {}{episode}  at {}:{:02}{of}",
+            item.video.id,
+            item.title,
+            at / 60,
+            at % 60
+        );
+    }
     Ok(())
 }
 
@@ -402,12 +450,22 @@ async fn play(h: &EngineHandle, video: VideoRef, n: usize, keep: bool) -> Res {
                 duckly::protocol::PlayTarget::Gateway { url, .. } => {
                     // The gateway lives in this process: keep it alive while the player reads.
                     println!("open in a player: {url}");
-                    println!("serving it from here; press Enter to stop");
-                    let _ = tokio::task::spawn_blocking(|| {
-                        let mut line = String::new();
-                        std::io::stdin().read_line(&mut line)
-                    })
-                    .await;
+                    println!(
+                        "serving it from here; press Enter to stop, or s and Enter for status"
+                    );
+                    loop {
+                        let line = tokio::task::spawn_blocking(|| {
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line).map(|_| line)
+                        })
+                        .await;
+                        match line {
+                            Ok(Ok(line)) if line.trim() == "s" => {
+                                println!("{}", h.explain_playback().await);
+                            }
+                            _ => break,
+                        }
+                    }
                 }
                 _ => println!("this build cannot open that playback target"),
             }
@@ -483,6 +541,7 @@ async fn run() -> Res {
             h.dispatch(cmd).await.map_err(Into::into)
         }
         ["home"] => home(&h).await,
+        ["continue"] => continue_watching(&h).await,
         ["image", url] => image(&h, url).await,
         ["downloads"] => downloads(&h).await,
         ["downloads", "keep", id, on @ ("on" | "off")] => {

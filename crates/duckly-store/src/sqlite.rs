@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use duckly_model::{ContentType, ProviderDescriptor, ProviderId, StreamId, VideoRef};
+use duckly_model::{
+    ContentType, MediaRef, ProviderDescriptor, ProviderId, StreamId, Timestamp, Url, VideoRef,
+};
 use duckly_ports::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
 };
@@ -46,6 +48,15 @@ CREATE TABLE memory (
     r"
 -- Per-provider scopes (JSON list of resources); NULL means all resources.
 ALTER TABLE providers ADD COLUMN scopes TEXT;
+",
+    r"
+-- What continue watching shows (decision 043). NULL when unknown.
+ALTER TABLE progress ADD COLUMN media_type TEXT;
+ALTER TABLE progress ADD COLUMN media_id TEXT;
+ALTER TABLE progress ADD COLUMN title TEXT;
+ALTER TABLE progress ADD COLUMN video_title TEXT;
+ALTER TABLE progress ADD COLUMN poster TEXT;
+ALTER TABLE progress ADD COLUMN updated_at INTEGER;
 ",
 ];
 
@@ -141,11 +152,18 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
     }
 
     let mut stmt = conn.prepare(
-        "SELECT content_type, video_id, position_ms, duration_ms, watched FROM progress \
-         ORDER BY content_type, video_id",
+        "SELECT content_type, video_id, position_ms, duration_ms, watched, media_type, media_id, \
+         title, video_title, poster, updated_at FROM progress ORDER BY content_type, video_id",
     )?;
     let progress = stmt
         .query_map([], |row| {
+            let media = match (
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ) {
+                (Some(kind), Some(id)) => Some(MediaRef::new(ContentType::new(kind), id)),
+                _ => None,
+            };
             Ok(Progress {
                 video: VideoRef::new(
                     ContentType::new(row.get::<_, String>(0)?),
@@ -154,6 +172,16 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
                 position_ms: to_u64(row.get(2)?),
                 duration_ms: row.get::<_, Option<i64>>(3)?.map(to_u64),
                 watched: row.get(4)?,
+                media,
+                title: row.get(7)?,
+                video_title: row.get(8)?,
+                // A poster that no longer parses is dropped, the rest stays.
+                poster: row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|text| Url::parse(&text).ok()),
+                updated_at: row
+                    .get::<_, Option<i64>>(10)?
+                    .map(Timestamp::from_unix_millis),
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -231,17 +259,32 @@ fn apply(conn: &mut Connection, op: StoreOp) -> Result<(), StoreError> {
         }
         StoreOp::UpsertProgress(p) => {
             conn.execute(
-                "INSERT INTO progress (content_type, video_id, position_ms, duration_ms, watched)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO progress (content_type, video_id, position_ms, duration_ms, watched,
+                     media_type, media_id, title, video_title, poster, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(content_type, video_id) DO UPDATE SET
                      position_ms = excluded.position_ms, duration_ms = excluded.duration_ms,
-                     watched = excluded.watched",
+                     watched = excluded.watched,
+                     media_type = COALESCE(excluded.media_type, media_type),
+                     media_id = COALESCE(excluded.media_id, media_id),
+                     title = COALESCE(excluded.title, title),
+                     video_title = COALESCE(excluded.video_title, video_title),
+                     poster = COALESCE(excluded.poster, poster),
+                     updated_at = COALESCE(excluded.updated_at, updated_at)",
                 params![
                     p.video.content_type.as_str(),
                     p.video.id,
                     to_i64(p.position_ms),
                     p.duration_ms.map(to_i64),
-                    p.watched
+                    p.watched,
+                    p.media
+                        .as_ref()
+                        .map(|m| m.content_type.as_str().to_string()),
+                    p.media.as_ref().map(|m| m.id.clone()),
+                    p.title,
+                    p.video_title,
+                    p.poster.as_ref().map(Url::as_str),
+                    p.updated_at.map(|t| t.0),
                 ],
             )
             .map_err(store_error)?;

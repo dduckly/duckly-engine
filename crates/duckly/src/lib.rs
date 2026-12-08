@@ -8,14 +8,14 @@ use std::sync::Arc;
 pub use duckly_core::Config;
 pub use duckly_engine::{
     BuildError, CacheConfig, Engine, EngineBuilder, EngineClosed, EngineHandle, ImageConfig,
-    Playback, Subscription,
+    Playback, Subscription, human_bytes,
 };
 pub use duckly_gateway::GatewayConfig;
 pub use duckly_model as model;
 pub use duckly_ports::Bytes;
 pub use duckly_protocol as protocol;
 #[cfg(feature = "torrent")]
-pub use duckly_torrent::{CachePolicy, TorrentConfig};
+pub use duckly_torrent::{CachePolicy, TorrentConfig, UploadLimits};
 
 use duckly_gateway::LoopbackGateway;
 use duckly_net::{DirectUrlResolver, NetConfig, ReqwestTransport};
@@ -52,6 +52,8 @@ pub struct TorrentOptions {
     pub resolver: TorrentConfig,
     /// Grace period and cache cap for torrents that are not kept.
     pub cache: CachePolicy,
+    /// Upload speed while watching and while kept files only seed. No limit by default.
+    pub upload: UploadLimits,
 }
 
 #[cfg(feature = "torrent")]
@@ -62,6 +64,7 @@ impl Default for TorrentOptions {
             download_dir: None,
             resolver: TorrentConfig::default(),
             cache: CachePolicy::default(),
+            upload: UploadLimits::default(),
         }
     }
 }
@@ -134,6 +137,7 @@ fn with_torrents(
         });
     let mut config = duckly_torrent::LibrqbitConfig::new(download_dir);
     config.policy = torrent.cache;
+    config.upload = torrent.upload;
     let backend = Arc::new(duckly_torrent::LibrqbitBackend::new(config));
     // Kept torrents resume seeding right away; without them librqbit waits for the first
     // torrent. A failure here only delays them until the first playback.
@@ -144,6 +148,7 @@ fn with_torrents(
     let resolver = duckly_torrent::TorrentResolver::new(
         backend.clone(),
         Arc::new(duckly_net::DefaultUrlVetter),
+        Arc::new(duckly_net::DnsHostCheck::default()),
         torrent.resolver,
     );
     builder.resolver(Arc::new(resolver)).downloads(backend)

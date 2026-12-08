@@ -9,7 +9,7 @@ use duckly_protocol::{Command, QueryKind};
 
 use crate::fanout::{abandon, record, stop_requests};
 use crate::flows::catalogs::{self, ShelfSpec};
-use crate::flows::{addons, install, meta, playback, streams};
+use crate::flows::{addons, install, meta, playback, streams, watching};
 use crate::health::CallResult;
 use crate::{Effect, Msg, QueryData, State, TimerId};
 
@@ -79,6 +79,7 @@ fn subscribe(state: &mut State, id: QueryId, kind: QueryKind, now: Instant) -> V
     state.touch(id);
     let started = match kind.clone() {
         QueryKind::Addons => addons::subscribe(state, id, kind),
+        QueryKind::Continue => watching::subscribe(state, id, kind),
         QueryKind::Home => catalogs::subscribe_home(state, id, kind, now),
         QueryKind::Shelf {
             provider,

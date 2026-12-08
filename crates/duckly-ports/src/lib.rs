@@ -21,6 +21,6 @@ pub use store::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
 };
 pub use transport::{
-    HttpRequest, HttpResponse, HttpTransport, Limits, Purpose, Timings, Trust, UrlVetter,
-    VetContext,
+    HostCheck, HttpRequest, HttpResponse, HttpTransport, Limits, Purpose, Timings, Trust,
+    UrlVetter, VetContext,
 };

@@ -118,6 +118,8 @@ fn desc(id: &str, caps: Vec<Capability>, catalogs: Vec<CatalogDescriptor>) -> Pr
         id: ProviderId::new(id),
         name: id.to_uppercase(),
         version: "1.0.0".to_string(),
+        description: None,
+        logo: None,
         kind: ProviderKind::StremioAddon,
         capabilities: caps,
         catalogs,
@@ -254,6 +256,12 @@ fn search_reports_every_kind_of_outcome() {
     let View::Search(v) = h.view(1) else { panic!() };
     assert_eq!(v.hits.len(), 1);
     assert!(!v.complete);
+    let hit = v.hits.first().expect("a hit");
+    assert_eq!(
+        (hit.catalog_id.as_str(), hit.catalog_name.as_str()),
+        ("top", "Top"),
+        "a hit names the catalog it came from"
+    );
 
     let fx = h.advance(Duration::from_secs(8));
     assert!(fx.contains(&Effect::Cancel { req: slow }));
@@ -922,6 +930,152 @@ fn direct_playback_then_progress_and_watched() {
     )));
 }
 
+// ---- continue watching ------------------------------------------------------------
+
+/// Opens streams for `video` (query `query`), plays the direct one and reports `at_ms`.
+fn watch(h: &mut Harness, query: u64, video: &VideoRef, at_ms: u64) -> Vec<Effect> {
+    let fx = h.send(subscribe(query, QueryKind::Streams(video.clone())));
+    let direct = StreamSource::Url {
+        url: url("https://v.example.invalid/1.mp4"),
+    };
+    let id = format!("d{query}");
+    h.respond(
+        req_for(&fx, "a"),
+        streams_answer(vec![candidate("a", &id, direct, "1080p")]),
+    );
+    let fx = h.send(Command::PreparePlayback {
+        stream: StreamId::new(id),
+        video: video.clone(),
+        keep: false,
+    });
+    let Some(Effect::Resolve { req, .. }) = fx.first().cloned() else {
+        panic!("resolve")
+    };
+    let mut ready = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Direct {
+            url: url("https://v.example.invalid/1.mp4"),
+            headers: Vec::new(),
+        }),
+    });
+    h.advance(Duration::from_secs(1));
+    ready.extend(h.send(Command::PlayerReport(PlayerReport::Position {
+        position_ms: at_ms,
+        duration_ms: Some(100_000),
+    })));
+    ready
+}
+
+fn continuing(h: &Harness, query: u64) -> Vec<(String, String, Option<String>, u64)> {
+    let View::Continue(v) = h.view(query) else {
+        panic!("a continue view")
+    };
+    v.items
+        .into_iter()
+        .map(|i| (i.video.id, i.title, i.video_title, i.position_ms))
+        .collect()
+}
+
+#[test]
+fn continue_watching_takes_title_episode_and_poster_from_the_open_details() {
+    let mut h = Harness::new().with(full("a"));
+    h.send(subscribe(9, QueryKind::Continue));
+    let fx = h.send(subscribe(1, meta("tt9")));
+    let mut show = MediaDetails::new(MediaRef::new(movie(), "tt9"), "Show", ProviderId::new("a"));
+    show.poster = Some(url("https://img.example.invalid/tt9.jpg"));
+    show.videos = vec![
+        duckly_model::VideoEntry::new("tt9:1:1", "Pilot"),
+        duckly_model::VideoEntry::new("tt9:1:2", "Second"),
+    ];
+    h.respond(
+        req_for(&fx, "a"),
+        Ok(Parsed::clean(ProviderResponse::Meta(Box::new(show)))),
+    );
+
+    let pilot = VideoRef::new(movie(), "tt9:1:1");
+    let fx = watch(&mut h, 2, &pilot, 60_000);
+    let saved = fx.iter().find_map(|e| match e {
+        Effect::Persist(StoreOp::UpsertProgress(p)) => Some(p.clone()),
+        _ => None,
+    });
+    let saved = saved.expect("saved when playback starts");
+    assert_eq!(saved.media, Some(MediaRef::new(movie(), "tt9")));
+    assert_eq!(
+        saved.poster,
+        Some(url("https://img.example.invalid/tt9.jpg"))
+    );
+    assert_eq!(
+        continuing(&h, 9),
+        [(
+            "tt9:1:1".to_string(),
+            "Show".to_string(),
+            Some("Pilot".to_string()),
+            60_000
+        )]
+    );
+    assert!(
+        h.state.touched.contains(&QueryId(9)),
+        "the view was updated"
+    );
+
+    // The next episode replaces the first: one entry per item.
+    watch(&mut h, 3, &VideoRef::new(movie(), "tt9:1:2"), 5_000);
+    assert_eq!(
+        continuing(&h, 9),
+        [(
+            "tt9:1:2".to_string(),
+            "Show".to_string(),
+            Some("Second".to_string()),
+            5_000
+        )]
+    );
+}
+
+#[test]
+fn continue_watching_is_most_recent_first_and_drops_watched_videos() {
+    let mut h = Harness::new().with(full("a"));
+    h.send(subscribe(9, QueryKind::Continue));
+    watch(&mut h, 1, &VideoRef::new(movie(), "tt1"), 10_000);
+    watch(&mut h, 2, &VideoRef::new(movie(), "tt2"), 20_000);
+    let order: Vec<String> = continuing(&h, 9).into_iter().map(|i| i.0).collect();
+    assert_eq!(order, ["tt2", "tt1"]);
+    assert_eq!(
+        continuing(&h, 9)[1].1,
+        "tt1",
+        "without details the id stands in for the title"
+    );
+
+    // tt2 is finished: past the watched threshold.
+    h.send(Command::PlayerReport(PlayerReport::Position {
+        position_ms: 95_000,
+        duration_ms: Some(100_000),
+    }));
+    let order: Vec<String> = continuing(&h, 9).into_iter().map(|i| i.0).collect();
+    assert_eq!(order, ["tt1"]);
+}
+
+#[test]
+fn saved_progress_is_ranked_by_when_it_was_saved() {
+    let mut h = Harness::new();
+    let saved = |id: &str, at: i64, position_ms: u64| duckly_ports::Progress {
+        position_ms,
+        updated_at: Some(duckly_model::Timestamp::from_unix_millis(at)),
+        ..duckly_ports::Progress::new(VideoRef::new(movie(), id))
+    };
+    h.msg(Msg::Loaded(duckly_ports::StoreSnapshot {
+        progress: vec![
+            saved("tt1", 100, 1_000),
+            saved("tt2", 300, 1_000),
+            saved("tt3", 200, 1_000),
+            saved("tt4", 400, 0), // opened, never got going
+        ],
+        ..Default::default()
+    }));
+    h.send(subscribe(9, QueryKind::Continue));
+    let order: Vec<String> = continuing(&h, 9).into_iter().map(|i| i.0).collect();
+    assert_eq!(order, ["tt2", "tt3", "tt1"]);
+}
+
 #[test]
 fn subtitle_hash_only_goes_to_allowed_providers() {
     let mut allowed = full("a");
@@ -1141,6 +1295,29 @@ fn manifests_are_refreshed_and_changes_reported() {
             .get(&pid)
             .map(|p| p.descriptor.version.clone()),
         Some("2.0.0".to_string())
+    );
+
+    // Only a new description and logo: saved quietly.
+    let fx = h.send(Command::RefreshAddon(pid.clone()));
+    let Some(Effect::Probe { req, .. }) = fx.first().cloned() else {
+        panic!("probe")
+    };
+    let mut prettier = full("x");
+    prettier.version = "2.0.0".to_string();
+    prettier.description = Some("Movies".to_string());
+    prettier.logo = Some(url("https://x.example.invalid/logo.png"));
+    let fx = h.msg(Msg::Probed {
+        req,
+        result: Ok(Parsed::clean(prettier)),
+    });
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::Persist(StoreOp::UpsertProvider(_))))
+    );
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, Effect::Emit(Event::AddonWarning(..)))),
+        "no warning for cosmetics"
     );
 }
 
@@ -1471,4 +1648,49 @@ fn keep_reaches_the_resolver_only_for_downloads() {
         !keep_of(&mut h, "d"),
         "a direct URL is not downloaded, so there is nothing to keep"
     );
+}
+
+#[test]
+fn the_addons_view_shows_what_an_addon_offers() {
+    let mut rich = full("a");
+    rich.description = Some("Example movies".to_string());
+    rich.logo = Some(url("https://a.example.invalid/logo.png"));
+    rich.flags.configurable = true;
+    let mut h = Harness::new().with(rich).with(searchable("b"));
+    h.send(subscribe(1, QueryKind::Addons));
+    let View::Addons(v) = h.view(1) else {
+        panic!("addons view")
+    };
+    let a = v.providers.first().expect("a");
+    assert_eq!(a.description.as_deref(), Some("Example movies"));
+    assert_eq!(
+        a.logo.as_ref().map(Url::as_str),
+        Some("https://a.example.invalid/logo.png")
+    );
+    assert!(a.resources.contains(&ResourceKind::Catalog));
+    assert!(a.resources.contains(&ResourceKind::Stream));
+    let mut unique = a.resources.clone();
+    unique.dedup();
+    assert_eq!(unique.len(), a.resources.len(), "no repeats");
+    assert!(a.types.contains(&movie()));
+    let mut types = a.types.clone();
+    types.sort();
+    types.dedup();
+    assert_eq!(types.len(), a.types.len(), "no repeated types");
+    assert_eq!(
+        a.catalogs
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Top"]
+    );
+    assert!(a.configurable && !a.configuration_required);
+    assert_eq!(
+        a.configure_url.as_ref().map(Url::as_str),
+        Some("https://a.example.invalid/configure")
+    );
+
+    let b = v.providers.get(1).expect("b");
+    assert_eq!(b.configure_url, None, "no settings page, no link");
+    assert_eq!(b.description, None);
 }

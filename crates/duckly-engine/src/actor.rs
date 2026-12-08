@@ -21,6 +21,8 @@ use crate::trace::RingTrace;
 pub(crate) type Views = Arc<Mutex<HashMap<QueryId, watch::Sender<Option<Arc<View>>>>>>;
 
 /// What reaches the actor from outside.
+// `Shutdown` is sent once; boxing every message instead would cost an allocation each.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Input {
     Core(Msg),
     Shutdown,
@@ -211,7 +213,11 @@ impl Actor {
                 let gateway = self.gateway.clone();
                 tokio::spawn(async move { gateway.close(&session).await });
             }
-            Effect::Persist(op) => {
+            Effect::Persist(mut op) => {
+                // The core has no wall clock; continue watching orders saves by this.
+                if let StoreOp::UpsertProgress(progress) = &mut op {
+                    progress.updated_at = Some(wall_clock());
+                }
                 if let Some(writer) = &self.writer {
                     let _ = writer.send(op);
                 }
@@ -284,4 +290,13 @@ impl Actor {
         self.writer = None;
         let _ = writer_task.await;
     }
+}
+
+/// Milliseconds since the Unix epoch (0 if the system clock is before it).
+fn wall_clock() -> duckly_model::Timestamp {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    duckly_model::Timestamp::from_unix_millis(millis)
 }

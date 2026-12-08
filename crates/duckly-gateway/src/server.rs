@@ -12,7 +12,7 @@ use duckly_model::Url;
 use duckly_ports::{ByteSource, GatewayError, GatewayMeta, GatewayPort, Published};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::names::{content_type, safe_filename};
 use crate::range::{RangeResult, parse_range};
@@ -28,16 +28,19 @@ pub struct GatewayConfig {
     pub chunk: usize,
     /// Time a client has to send its request line and headers.
     pub header_timeout: Duration,
+    /// Most connections served at once; more are closed right away (decision 042).
+    pub max_connections: usize,
 }
 
 impl Default for GatewayConfig {
-    /// 10 min idle, 4 sessions, 256 KiB chunks, 10 s for the request head.
+    /// 10 min idle, 4 sessions, 256 KiB chunks, 10 s for the request head, 32 connections.
     fn default() -> Self {
         Self {
             idle_timeout: Duration::from_secs(10 * 60),
             max_sessions: 4,
             chunk: 256 * 1024,
             header_timeout: Duration::from_secs(10),
+            max_connections: 32,
         }
     }
 }
@@ -160,6 +163,7 @@ impl LoopbackGateway {
         let port = listener.local_addr().map_err(failed)?.port();
         let (stop, mut stopped) = watch::channel(());
         let shared = self.shared.clone();
+        let slots = Arc::new(Semaphore::new(shared.cfg.max_connections.max(1)));
         tokio::spawn(async move {
             let mut sweep = tokio::time::interval(SWEEP_EVERY);
             loop {
@@ -171,9 +175,12 @@ impl LoopbackGateway {
                         if !peer.ip().is_loopback() {
                             continue;
                         }
+                        // Full: dropping the stream closes the connection.
+                        let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
                         let shared = shared.clone();
                         tokio::spawn(async move {
                             let _ = serve(&shared, stream, port).await;
+                            drop(slot);
                         });
                     }
                 }

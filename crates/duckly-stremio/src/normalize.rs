@@ -2,7 +2,7 @@
 
 use duckly_model::{
     Capability, CatalogDescriptor, ContentType, ExtraDef, ProviderDescriptor, ProviderFlags,
-    ProviderId, ProviderKind, ResourceKind,
+    ProviderId, ProviderKind, ResourceKind, Url,
 };
 
 use crate::{CatalogEntry, ExtraEntry, Manifest, ResourceEntry};
@@ -86,6 +86,18 @@ pub fn to_descriptor(manifest: &Manifest, id: ProviderId) -> ProviderDescriptor 
         id,
         name: manifest.name.clone(),
         version: manifest.version.clone(),
+        description: manifest
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        // Like posters: http/https only here; the engine vets it again when it loads it.
+        logo: manifest
+            .logo
+            .as_deref()
+            .and_then(|text| Url::parse(text.trim()).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https")),
         kind: ProviderKind::StremioAddon,
         capabilities: manifest
             .resources

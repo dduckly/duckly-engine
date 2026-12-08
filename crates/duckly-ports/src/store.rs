@@ -1,7 +1,9 @@
 //! The persistence port. Writes are described as `StoreOp` values by the core.
 
 use async_trait::async_trait;
-use duckly_model::{ProviderDescriptor, ProviderId, ResourceKind, StreamId, VideoRef};
+use duckly_model::{
+    MediaRef, ProviderDescriptor, ProviderId, ResourceKind, StreamId, Timestamp, Url, VideoRef,
+};
 
 /// An installed provider as it is saved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +31,33 @@ pub struct Progress {
     pub duration_ms: Option<u64>,
     /// Watched to the end (or past the threshold).
     pub watched: bool,
+    /// The item the video belongs to, when known (decision 043).
+    pub media: Option<MediaRef>,
+    /// Title of the item, e.g. the series name.
+    pub title: Option<String>,
+    /// Title of the video inside the item, e.g. the episode name.
+    pub video_title: Option<String>,
+    /// Poster of the item.
+    pub poster: Option<Url>,
+    /// When it was last saved. The engine sets it on writing; the core leaves it `None`.
+    pub updated_at: Option<Timestamp>,
+}
+
+impl Progress {
+    /// Nothing watched yet, nothing known about the item.
+    pub fn new(video: VideoRef) -> Self {
+        Self {
+            video,
+            position_ms: 0,
+            duration_ms: None,
+            watched: false,
+            media: None,
+            title: None,
+            video_title: None,
+            poster: None,
+            updated_at: None,
+        }
+    }
 }
 
 /// A stream that actually played, for continuity and the memory scorer.
@@ -56,7 +85,7 @@ pub enum StoreOp {
     SetProviderEnabled(ProviderId, bool),
     /// New priority order.
     SetProviderOrder(Vec<ProviderId>),
-    /// Save progress.
+    /// Save progress. `None` fields keep what is saved already.
     UpsertProgress(Progress),
     /// Mark watched or not.
     SetWatched {

@@ -16,7 +16,7 @@ mod tests;
 
 pub use backend::{BackendError, Opened, StreamOptions, TorrentBackend};
 pub use librqbit_backend::{LibrqbitBackend, LibrqbitConfig};
-pub use lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
+pub use lifecycle::{CacheAction, CachePolicy, MIN_UPLOAD_LIMIT, TorrentUse, UploadLimits, plan};
 pub use resolver::{TorrentConfig, TorrentResolver};
 pub use select::{TorrentFile, choose_file};
 pub use spec::{MAX_TRACKERS, SpecError, TorrentSpec};

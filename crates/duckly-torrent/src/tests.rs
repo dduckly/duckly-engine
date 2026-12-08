@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use duckly_model::{StreamSource, Url};
 use duckly_net::DefaultUrlVetter;
-use duckly_ports::{ByteSource, ResolveCtx, ResolveError, Resolved, Resolver};
+use duckly_ports::{ByteSource, HostCheck, ResolveCtx, ResolveError, Resolved, Resolver};
 
 use crate::{
     BackendError, Opened, TorrentBackend, TorrentConfig, TorrentFile, TorrentResolver, TorrentSpec,
@@ -27,6 +27,20 @@ impl ByteSource for FileBytes {
     }
     async fn read_at(&self, _offset: u64, _len: usize) -> std::io::Result<Bytes> {
         Ok(Bytes::new())
+    }
+}
+
+/// DNS stand-in: names starting with `inside.` lead into the LAN; records every lookup.
+#[derive(Default)]
+struct FakeHosts {
+    asked: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl HostCheck for FakeHosts {
+    async fn is_public(&self, host: &str) -> bool {
+        self.asked.lock().expect("lock").push(host.to_string());
+        !host.starts_with("inside.")
     }
 }
 
@@ -92,9 +106,14 @@ impl TorrentBackend for FakeBackend {
 }
 
 fn resolver(backend: Arc<FakeBackend>) -> TorrentResolver {
+    resolver_with(backend, Arc::new(FakeHosts::default()))
+}
+
+fn resolver_with(backend: Arc<FakeBackend>, hosts: Arc<FakeHosts>) -> TorrentResolver {
     TorrentResolver::new(
         backend,
         Arc::new(DefaultUrlVetter),
+        hosts,
         TorrentConfig::default(),
     )
 }
@@ -153,6 +172,43 @@ async fn the_wanted_file_is_streamed_with_vetted_trackers() {
     assert_eq!(
         *backend.streamed.lock().expect("lock"),
         [(HASH.to_string(), 0)]
+    );
+}
+
+#[tokio::test]
+async fn tracker_names_that_lead_into_the_lan_are_dropped() {
+    let backend = FakeBackend::new(Behaviour::Answer, &[("movie.mkv", 10)]);
+    let hosts = Arc::new(FakeHosts::default());
+    let r = resolver_with(backend.clone(), hosts.clone());
+    let src = torrent(
+        None,
+        &[
+            "tracker:udp://tracker.example.com:1337/announce",
+            "tracker:udp://inside.example.com:1337/announce",
+            "tracker:udp://93.184.216.34:6969/announce",
+            "tracker:http://tracker.example.com/announce",
+        ],
+    );
+    resolve(&r, &src).await.expect("bytes");
+
+    let opened = backend.opened.lock().expect("lock");
+    let spec = opened.first().expect("opened once");
+    let kept: Vec<&str> = spec.trackers.iter().map(Url::as_str).collect();
+    assert_eq!(
+        kept,
+        [
+            "udp://tracker.example.com:1337/announce",
+            "udp://93.184.216.34:6969/announce"
+        ],
+        "the LAN name and the HTTP tracker are gone"
+    );
+    assert_eq!(spec.dropped, 2);
+    let mut asked = hosts.asked.lock().expect("lock").clone();
+    asked.sort();
+    assert_eq!(
+        asked,
+        ["inside.example.com", "tracker.example.com"],
+        "only names are looked up, literal addresses were vetted already"
     );
 }
 

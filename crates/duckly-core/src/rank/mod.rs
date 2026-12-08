@@ -6,7 +6,7 @@ mod streams;
 mod subtitles;
 
 pub use attrs::{AttributeParser, DefaultAttributeParser};
-pub use search::rank_hits;
+pub use search::{SearchList, rank_hits};
 pub use streams::{RankCtx, Scorer, default_scorers, rank_streams};
 pub use subtitles::rank_subtitles;
 

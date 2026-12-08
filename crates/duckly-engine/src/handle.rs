@@ -19,7 +19,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::actor::{Input, Views};
 use crate::images::Images;
-use crate::trace::{RingTrace, explain};
+use crate::trace::{RingTrace, explain, explain_downloads};
 
 /// The engine has stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +186,11 @@ impl EngineHandle {
     /// Installed providers and their health.
     pub fn addons(&self) -> Subscription {
         self.subscribe(QueryKind::Addons)
+    }
+
+    /// Continue watching: started, unfinished videos, most recently watched first.
+    pub fn continue_watching(&self) -> Subscription {
+        self.subscribe(QueryKind::Continue)
     }
 
     /// Sends any command (raw protocol access).
@@ -377,6 +382,18 @@ impl EngineHandle {
             Some(view) => explain(&view, &self.trace),
             None => "no data yet".to_string(),
         }
+    }
+
+    /// What the download behind the current playback is doing: state, progress, peers,
+    /// speeds and where the player reads. Direct streams have nothing to show.
+    pub async fn explain_playback(&self) -> String {
+        let watching: Vec<DownloadInfo> = self
+            .downloads()
+            .await
+            .into_iter()
+            .filter(|d| d.watching)
+            .collect();
+        explain_downloads(&watching)
     }
 
     /// Asks the engine to stop.

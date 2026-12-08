@@ -124,6 +124,7 @@ pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -
     for progress in snapshot.progress {
         state.progress.insert(progress.video.clone(), progress);
     }
+    super::watching::rank_loaded(state);
     state.memory = snapshot.memory;
     state.providers_changed();
     if !state.providers.is_empty() {

@@ -1,7 +1,8 @@
 //! One test suite, run against every `Store` implementation.
 
 use duckly_model::{
-    ContentType, ProviderDescriptor, ProviderFlags, ProviderId, ProviderKind, StreamId, VideoRef,
+    ContentType, MediaRef, ProviderDescriptor, ProviderFlags, ProviderId, ProviderKind, StreamId,
+    Timestamp, Url, VideoRef,
 };
 use duckly_ports::{Progress, Store, StoreOp, StoredProvider, StreamMemory};
 use futures::executor::block_on;
@@ -14,6 +15,8 @@ fn provider(id: &str, position: u32) -> StoredProvider {
             id: ProviderId::new(id),
             name: id.to_uppercase(),
             version: "1.0.0".to_string(),
+            description: None,
+            logo: None,
             kind: ProviderKind::StremioAddon,
             capabilities: Vec::new(),
             catalogs: Vec::new(),
@@ -95,19 +98,17 @@ fn contract(store: &dyn Store) {
     apply(
         store,
         StoreOp::UpsertProgress(Progress {
-            video: video("tt1"),
             position_ms: 5_000,
             duration_ms: Some(100_000),
-            watched: false,
+            ..Progress::new(video("tt1"))
         }),
     );
     apply(
         store,
         StoreOp::UpsertProgress(Progress {
-            video: video("tt1"),
             position_ms: 7_000,
             duration_ms: Some(100_000),
-            watched: false,
+            ..Progress::new(video("tt1"))
         }),
     );
     let progress = block_on(store.load_snapshot()).expect("load").progress;
@@ -138,6 +139,41 @@ fn contract(store: &dyn Store) {
         memory.first().and_then(|m| m.binge_group.clone()),
         Some("g".to_string())
     );
+    continue_watching_fields(store);
+}
+
+/// What continue watching needs survives, and a later save without it keeps it.
+fn continue_watching_fields(store: &dyn Store) {
+    let episode = VideoRef::new(ContentType::new("series"), "tt9:1:2");
+    let poster = Url::parse("https://img.example.invalid/p.jpg").expect("url");
+    apply(
+        store,
+        StoreOp::UpsertProgress(Progress {
+            position_ms: 1_000,
+            media: Some(MediaRef::new(ContentType::new("series"), "tt9")),
+            title: Some("Show".to_string()),
+            video_title: Some("Pilot".to_string()),
+            poster: Some(poster.clone()),
+            updated_at: Some(Timestamp::from_unix_millis(100)),
+            ..Progress::new(episode.clone())
+        }),
+    );
+    apply(
+        store,
+        StoreOp::UpsertProgress(Progress {
+            position_ms: 2_000,
+            updated_at: Some(Timestamp::from_unix_millis(200)),
+            ..Progress::new(episode.clone())
+        }),
+    );
+    let progress = block_on(store.load_snapshot()).expect("load").progress;
+    let saved = progress.iter().find(|p| p.video == episode).expect("saved");
+    assert_eq!(saved.position_ms, 2_000);
+    assert_eq!(saved.media.as_ref().map(|m| m.id.as_str()), Some("tt9"));
+    assert_eq!(saved.title.as_deref(), Some("Show"));
+    assert_eq!(saved.video_title.as_deref(), Some("Pilot"));
+    assert_eq!(saved.poster.as_ref(), Some(&poster));
+    assert_eq!(saved.updated_at, Some(Timestamp::from_unix_millis(200)));
 }
 
 #[test]
@@ -190,6 +226,12 @@ fn a_version_1_database_is_upgraded_in_place() {
         [descriptor],
     )
     .expect("insert");
+    conn.execute(
+        "INSERT INTO progress (content_type, video_id, position_ms, duration_ms, watched) \
+         VALUES ('movie', 'tt1', 5000, NULL, 0)",
+        [],
+    )
+    .expect("insert progress");
 
     let store = SqliteStore::from_connection(conn).expect("migrates");
     let steps = i64::try_from(crate::sqlite::STEPS).expect("small");
@@ -197,4 +239,10 @@ fn a_version_1_database_is_upgraded_in_place() {
     let snapshot = block_on(store.load_snapshot()).expect("load");
     let old = snapshot.providers.first().expect("the old row survived");
     assert_eq!(old.scopes, None, "a new column starts as `all resources`");
+    let progress = snapshot
+        .progress
+        .first()
+        .expect("the old progress survived");
+    assert_eq!(progress.position_ms, 5_000);
+    assert_eq!(progress.media, None, "unknown until it is played again");
 }

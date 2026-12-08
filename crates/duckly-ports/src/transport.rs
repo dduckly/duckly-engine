@@ -181,6 +181,16 @@ pub struct VetContext {
     pub purpose: Purpose,
 }
 
+/// DNS check for connections the engine does not make itself, such as the announces a
+/// BitTorrent library sends to trackers (decision 042). The `HttpTransport` checks its
+/// own connections.
+#[async_trait]
+pub trait HostCheck: Send + Sync {
+    /// `true` only when `host` resolves and every address is public (not loopback,
+    /// private, link-local, unique-local, multicast or reserved).
+    async fn is_public(&self, host: &str) -> bool;
+}
+
 /// Pure URL checks (scheme allowlist, literal-IP and hostname rules).
 /// DNS and connect-time checks live in the `HttpTransport`.
 pub trait UrlVetter: Send + Sync {

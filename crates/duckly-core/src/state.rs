@@ -150,6 +150,8 @@ pub enum QueryData {
         /// Everything received so far.
         items: Vec<SubtitleCandidate>,
     },
+    /// Continue watching; computed from `State::progress`.
+    Continue,
 }
 
 /// A live query.
@@ -266,6 +268,10 @@ pub struct State {
     pub playing: Option<Playing>,
     /// Watch progress per video.
     pub progress: BTreeMap<VideoRef, Progress>,
+    /// Order of continue watching: a higher number was watched more recently.
+    pub recency: BTreeMap<VideoRef, u64>,
+    /// Last handed-out recency number.
+    pub next_recency: u64,
     /// Streams that played, latest last.
     pub memory: Vec<StreamMemory>,
     /// When manifests are fetched again; `None` while nothing is installed.

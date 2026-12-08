@@ -41,13 +41,38 @@ fn minimal_manifest() {
 }
 
 #[test]
+fn a_bad_logo_is_dropped_and_the_manifest_stays() {
+    let json = r#"{"id":"x","version":"1","name":"X","resources":["stream"],"types":["movie"],
+        "description":"  ","logo":42}"#;
+    let parsed = parse_manifest(json.as_bytes()).expect("valid");
+    assert!(
+        parsed.warnings.iter().any(|w| w.path == "logo"),
+        "{:?}",
+        parsed.warnings
+    );
+    let d = to_descriptor(&parsed.value, pid());
+    assert_eq!(d.logo, None);
+    assert_eq!(d.description, None, "blank text is no description");
+
+    let json = r#"{"id":"x","version":"1","name":"X","resources":["stream"],"types":["movie"],
+        "logo":"file:///etc/passwd"}"#;
+    let parsed = parse_manifest(json.as_bytes()).expect("valid");
+    assert_eq!(to_descriptor(&parsed.value, pid()).logo, None);
+}
+
+#[test]
 fn full_manifest_inherits_and_keeps_unknown_fields() {
     let parsed = parse_manifest(fixture!("manifests/full.json")).expect("valid");
     assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
     let unknown: Vec<&str> = parsed.value.unknown.keys().map(String::as_str).collect();
-    assert_eq!(unknown, ["background", "contactEmail", "logo"]);
+    assert_eq!(unknown, ["background", "contactEmail"]);
 
     let d = to_descriptor(&parsed.value, pid());
+    assert_eq!(d.description.as_deref(), Some("Synthetic example"));
+    assert_eq!(
+        d.logo.as_ref().map(|u| u.as_str()),
+        Some("https://example.invalid/logo.png")
+    );
     let series = ContentType::series();
     let movie = ContentType::movie();
     // String resources inherit root types and prefixes.

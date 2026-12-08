@@ -317,6 +317,13 @@ fn refreshed(
     if fresh == *old {
         return Vec::new();
     }
+    // A new description or logo is saved without bothering the user (decision 044).
+    let cosmetic = {
+        let mut same = fresh.clone();
+        same.description.clone_from(&old.description);
+        same.logo.clone_from(&old.logo);
+        same == *old
+    };
     let mut changes = Vec::new();
     if fresh.version != old.version {
         changes.push(format!("version {} -> {}", old.version, fresh.version));
@@ -336,11 +343,14 @@ fn refreshed(
     entry.descriptor = fresh;
     let saved = stored(entry);
     state.providers_changed();
-    vec![
+    let mut effects = vec![
         Effect::Persist(StoreOp::UpsertProvider(saved.clone())),
         Effect::RegisterProvider(saved),
-        warning(format!("updated: {}", changes.join(", "))),
-    ]
+    ];
+    if !cosmetic {
+        effects.push(warning(format!("updated: {}", changes.join(", "))));
+    }
+    effects
 }
 
 /// Drops previews nobody confirmed in time.

@@ -11,20 +11,21 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use duckly_model::DownloadInfo;
+use duckly_model::{DownloadActivity, DownloadInfo};
 use duckly_ports::{ByteSource, DownloadError, Downloads};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, ValidatedTorrentMetaV1Info,
+    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStats,
+    TorrentStatsState, ValidatedTorrentMetaV1Info,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::backend::{BackendError, Opened, StreamOptions, TorrentBackend};
 use crate::kept::{self, Kept, KeptEntry};
-use crate::lifecycle::{CacheAction, CachePolicy, TorrentUse, plan};
+use crate::lifecycle::{CacheAction, CachePolicy, TorrentUse, UploadLimits, plan};
 use crate::select::TorrentFile;
 use crate::spec::TorrentSpec;
 
@@ -44,6 +45,8 @@ pub struct LibrqbitConfig {
     pub ipv4_only: bool,
     /// When cached torrents pause and when their data goes.
     pub policy: CachePolicy,
+    /// Upload speed while watching and while only seeding (decision 042).
+    pub upload: UploadLimits,
     /// How often the policy runs.
     pub sweep_every: Duration,
 }
@@ -58,6 +61,7 @@ impl LibrqbitConfig {
             initial_peers: Vec::new(),
             ipv4_only: false,
             policy: CachePolicy::default(),
+            upload: UploadLimits::default(),
             sweep_every: Duration::from_secs(30),
         }
     }
@@ -75,6 +79,8 @@ struct Listed {
 struct UseState {
     open: usize,
     last_used: Instant,
+    /// Where a player read last, while one is open.
+    read_at: Option<u64>,
 }
 
 type Uses = Arc<std::sync::Mutex<HashMap<String, UseState>>>;
@@ -147,6 +153,12 @@ impl LibrqbitBackend {
         }
     }
 
+    /// The upload limit in force now, bytes per second; `None` is no limit (or no session).
+    pub fn upload_limit(&self) -> Option<u32> {
+        let session = self.inner.session.get()?;
+        session.ratelimits.get_upload_bps().map(|l| l.get())
+    }
+
     /// The torrents the session has, as the cache policy sees them.
     pub fn torrents(&self) -> Vec<TorrentUse> {
         match self.inner.session.get() {
@@ -195,6 +207,11 @@ impl Inner {
                     disable_local_service_discovery: true,
                     // Every open stream holds one blocking permit.
                     runtime_worker_threads: Some(16),
+                    // Nothing is watched yet: kept files only seed.
+                    ratelimits: librqbit::limits::LimitsConfig {
+                        upload_bps: self.cfg.upload.now(false),
+                        download_bps: None,
+                    },
                     ..SessionOptions::default()
                 };
                 let session = Session::new_with_opts(self.cfg.download_dir.clone(), opts)
@@ -245,6 +262,7 @@ impl Inner {
                 let state = *uses.entry(info_hash.clone()).or_insert(UseState {
                     open: 0,
                     last_used: now,
+                    read_at: None,
                 });
                 TorrentUse {
                     open_streams: state.open,
@@ -263,6 +281,10 @@ impl Inner {
             return;
         };
         let uses = self.snapshot(session, now);
+        let watching = uses.iter().any(|u| u.open_streams > 0);
+        session
+            .ratelimits
+            .set_upload_bps(self.cfg.upload.now(watching));
         for action in plan(&uses, now, &self.cfg.policy) {
             match action {
                 CacheAction::Pause(hash) => {
@@ -308,6 +330,7 @@ impl StreamGuard {
         let state = map.entry(info_hash.to_string()).or_insert(UseState {
             open: 0,
             last_used: Instant::now(),
+            read_at: None,
         });
         state.open += 1;
         state.last_used = Instant::now();
@@ -318,11 +341,24 @@ impl StreamGuard {
     }
 }
 
+impl StreamGuard {
+    /// The player reads at `offset`: the torrent is in use, and `explain` can show where.
+    fn read(&self, offset: u64) {
+        if let Some(state) = lock(&self.uses).get_mut(&self.info_hash) {
+            state.read_at = Some(offset);
+            state.last_used = Instant::now();
+        }
+    }
+}
+
 impl Drop for StreamGuard {
     fn drop(&mut self) {
         if let Some(state) = lock(&self.uses).get_mut(&self.info_hash) {
             state.open = state.open.saturating_sub(1);
             state.last_used = Instant::now();
+            if state.open == 0 {
+                state.read_at = None;
+            }
         }
     }
 }
@@ -443,7 +479,14 @@ impl TorrentBackend for LibrqbitBackend {
             len: file.len,
             name: file.path.clone(),
             stream: Mutex::new(Box::new(stream)),
-            _open: StreamGuard::open(&inner.uses, info_hash),
+            open: {
+                let guard = StreamGuard::open(&inner.uses, info_hash);
+                // The sweeper switches back to the seeding limit once nobody watches.
+                session
+                    .ratelimits
+                    .set_upload_bps(inner.cfg.upload.now(true));
+                guard
+            },
         }))
     }
 }
@@ -460,7 +503,7 @@ struct TorrentFileSource {
     name: String,
     stream: Mutex<Box<dyn ReadSeek>>,
     /// Marks the torrent as in use while the player can still read.
-    _open: StreamGuard,
+    open: StreamGuard,
 }
 
 #[async_trait]
@@ -479,11 +522,26 @@ impl ByteSource for TorrentFileSource {
         }
         let left = usize::try_from(self.len - offset).unwrap_or(usize::MAX);
         let mut buf = vec![0u8; len.min(left)];
+        self.open.read(offset);
         let mut stream = self.stream.lock().await;
         stream.seek(SeekFrom::Start(offset)).await?;
         let n = stream.read(&mut buf).await?;
         buf.truncate(n);
         Ok(Bytes::from(buf))
+    }
+}
+
+/// Peers, speeds and state from librqbit's statistics.
+fn activity(stats: &TorrentStats, read_at: Option<u64>) -> DownloadActivity {
+    let live = stats.live.as_ref();
+    DownloadActivity {
+        starting: matches!(stats.state, TorrentStatsState::Initializing { .. }),
+        error: stats.error.clone(),
+        peers: live.map_or(0, |l| l.snapshot.peer_stats.live),
+        peers_known: live.map_or(0, |l| l.snapshot.peer_stats.seen),
+        down_rate: live.map_or(0, |l| l.download_speed.as_bytes()),
+        up_rate: live.map_or(0, |l| l.upload_speed.as_bytes()),
+        read_at,
     }
 }
 
@@ -522,6 +580,7 @@ impl LibrqbitBackend {
             seeding: entry.is_some_and(|e| e.seeding) && stats.finished && !paused,
             paused,
             watching: uses.get(&id).is_some_and(|u| u.open > 0),
+            activity: activity(&stats, uses.get(&id).and_then(|u| u.read_at)),
             id,
         }
     }

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentType, ProviderId};
+use crate::{ContentType, ProviderId, Url};
 
 /// Kind of resource a provider can serve.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -165,6 +165,12 @@ pub struct ProviderDescriptor {
     pub name: String,
     /// Version as reported by the provider.
     pub version: String,
+    /// Short description from the provider (decision 044).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Logo image (http/https). Loaded through the engine like posters.
+    #[serde(default)]
+    pub logo: Option<Url>,
     /// What kind of source this is.
     pub kind: ProviderKind,
     /// Resources the provider can serve.
@@ -181,5 +187,20 @@ impl ProviderDescriptor {
         self.catalogs
             .iter()
             .filter(|c| matches!(c.role, CatalogRole::Searchable | CatalogRole::SearchOnly))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_descriptor_saved_before_description_and_logo_still_loads() {
+        let json = r#"{"id":"stremio:a","name":"A","version":"1","kind":"StremioAddon",
+            "capabilities":[],"catalogs":[],
+            "flags":{"is_local":false,"adult":false,"configurable":false,
+                     "configuration_required":false,"send_video_hash":false}}"#;
+        let d: ProviderDescriptor = serde_json::from_str(json).expect("parses");
+        assert_eq!((d.description, d.logo), (None, None));
     }
 }

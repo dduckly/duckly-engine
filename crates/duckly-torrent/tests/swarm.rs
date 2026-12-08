@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 
 use duckly_gateway::LoopbackGateway;
 use duckly_model::StreamSource;
-use duckly_net::DefaultUrlVetter;
+use duckly_net::{DefaultUrlVetter, DnsHostCheck};
 use duckly_ports::{Downloads, GatewayMeta, GatewayPort, ResolveCtx, Resolved, Resolver};
 use duckly_torrent::{
-    CachePolicy, LibrqbitBackend, LibrqbitConfig, TorrentConfig, TorrentResolver,
+    CachePolicy, LibrqbitBackend, LibrqbitConfig, TorrentConfig, TorrentResolver, UploadLimits,
 };
 use librqbit::spawn_utils::BlockingSpawner;
 use librqbit::{
@@ -152,6 +152,11 @@ struct Swarm {
     info_hash: String,
 }
 
+/// Upload limits of the client, in bytes per second (they do not slow these tests down:
+/// the client only downloads).
+const WATCHING_LIMIT: u32 = 1024 * 1024;
+const SEEDING_LIMIT: u32 = 256 * 1024;
+
 fn client(
     root: &Path,
     peer: std::net::SocketAddr,
@@ -164,11 +169,16 @@ fn client(
         initial_peers: vec![peer],
         ipv4_only: true,
         policy,
+        upload: UploadLimits {
+            while_watching: std::num::NonZeroU32::new(WATCHING_LIMIT),
+            seeding: std::num::NonZeroU32::new(SEEDING_LIMIT),
+        },
         sweep_every: Duration::from_secs(3600), // the tests sweep by hand
     }));
     let resolver = TorrentResolver::new(
         backend.clone(),
         Arc::new(DefaultUrlVetter),
+        Arc::new(DnsHostCheck::default()),
         TorrentConfig::default(),
     );
     (backend, resolver)
@@ -256,6 +266,11 @@ fn later(minutes: u64) -> Instant {
 macro_rules! needs_ipv6 {
     () => {
         if !ipv6_sockets_available() {
+            // ci.sh sets this to 1 so a machine without IPv6 fails instead of passing silently.
+            assert!(
+                std::env::var("DUCKLY_REQUIRE_SWARM").as_deref() != Ok("1"),
+                "DUCKLY_REQUIRE_SWARM is set, but this machine has no IPv6 sockets"
+            );
             eprintln!("SKIPPED: no IPv6 sockets on this machine; librqbit 9.1 needs them");
             return;
         }
@@ -298,6 +313,17 @@ async fn a_torrent_streams_through_the_gateway_with_seeking() {
         let expected: Vec<u8> = (0..65_536).map(byte_at).collect();
         assert_eq!(body, expected);
 
+        // The downloads list shows what `explain_playback` explains.
+        let item = swarm.backend.list().await.remove(0);
+        assert!(item.watching);
+        assert_eq!(
+            item.activity.read_at,
+            Some(0),
+            "the last read was at the start"
+        );
+        assert!(item.activity.peers_known >= 1, "the seeder is known");
+        assert!(item.activity.error.is_none());
+
         // Only the chosen file is downloaded. Pieces do not follow file borders, so the
         // pieces the sample shares with the movie are written into it too; the rest of
         // the sample must not be there.
@@ -323,6 +349,7 @@ async fn a_cached_torrent_pauses_once_nobody_watches_and_the_grace_is_over() {
         let before = swarm.backend.torrents();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].open_streams, 1);
+        assert_eq!(swarm.backend.upload_limit(), Some(WATCHING_LIMIT));
 
         // While the player reads, even a late sweep leaves it alone.
         swarm.backend.sweep(later(60)).await;
@@ -334,6 +361,11 @@ async fn a_cached_torrent_pauses_once_nobody_watches_and_the_grace_is_over() {
         assert!(
             !swarm.backend.torrents()[0].paused,
             "still in its grace period"
+        );
+        assert_eq!(
+            swarm.backend.upload_limit(),
+            Some(SEEDING_LIMIT),
+            "nobody watches: the seeding limit applies"
         );
         swarm.backend.sweep(later(6)).await;
         assert!(

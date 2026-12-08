@@ -21,7 +21,7 @@ pub use descriptors::{
     ProviderKind, ResourceKind,
 };
 pub use details::{MediaDetails, VideoEntry};
-pub use downloads::DownloadInfo;
+pub use downloads::{DownloadActivity, DownloadInfo};
 pub use failure::{FailureKind, NetErrorKind, Phase, PolicyViolation, Unsupported};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
 pub use parsed::{Parsed, Warning};

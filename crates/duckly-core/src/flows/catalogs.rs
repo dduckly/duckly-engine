@@ -15,7 +15,7 @@ use super::{Plan, answered, execute, failed, gate, set_outcome, wrong_kind};
 use crate::fanout::{abandon, arm_deadline, dispatch, settle, stop_target};
 use crate::{Effect, Inflight, Query, QueryData, Shelf, State, Target};
 
-fn catalog_key(catalog: &CatalogDescriptor) -> String {
+pub(crate) fn catalog_key(catalog: &CatalogDescriptor) -> String {
     format!("{}/{}", catalog.content_type, catalog.catalog_id)
 }
 

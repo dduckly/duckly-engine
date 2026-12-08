@@ -42,3 +42,7 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [038: The librqbit adapter](038-librqbit-adapter.md)
 - [039: Torrent lifetime and the cache cap](039-torrent-lifetime-and-cache.md)
 - [040: A downloads port; kept files are the backend's](040-downloads-port-and-kept-files.md)
+- [041: Explaining a torrent playback](041-explain-torrent-playback.md)
+- [042: Torrent layer review: UDP trackers, upload limits, gateway connections](042-torrent-layer-review-fixes.md)
+- [043: Continue watching](043-continue-watching.md)
+- [044: What an addon offers, and where a search hit came from](044-addon-details-and-search-catalog.md)

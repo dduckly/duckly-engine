@@ -103,6 +103,8 @@ pub struct Manifest {
     pub name: String,
     /// Description.
     pub description: Option<String>,
+    /// Logo URL as given (checked when it becomes a descriptor).
+    pub logo: Option<String>,
     /// Resources the addon serves.
     pub resources: Vec<ResourceEntry>,
     /// Root content types.
@@ -129,6 +131,8 @@ struct RawManifest {
     name: String,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    logo: Option<Value>,
     resources: Vec<Value>,
     types: Vec<String>,
     #[serde(default)]
@@ -192,6 +196,7 @@ pub fn parse_manifest(body: &[u8]) -> Result<Parsed<Manifest>, ManifestError> {
         version: raw.version,
         name: raw.name,
         description: raw.description,
+        logo: lenient::<Option<String>>(raw.logo, "logo", &mut warnings),
         resources,
         types: raw.types,
         id_prefixes: raw.id_prefixes,

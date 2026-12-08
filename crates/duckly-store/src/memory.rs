@@ -57,19 +57,21 @@ fn apply(inner: &mut Inner, op: StoreOp) {
                 }
             }
         }
-        StoreOp::UpsertProgress(progress) => {
+        StoreOp::UpsertProgress(mut progress) => {
+            if let Some(old) = inner.progress.get(&progress.video) {
+                progress.media = progress.media.or_else(|| old.media.clone());
+                progress.title = progress.title.or_else(|| old.title.clone());
+                progress.video_title = progress.video_title.or_else(|| old.video_title.clone());
+                progress.poster = progress.poster.or_else(|| old.poster.clone());
+                progress.updated_at = progress.updated_at.or(old.updated_at);
+            }
             inner.progress.insert(progress.video.clone(), progress);
         }
         StoreOp::SetWatched { video, watched } => {
             inner
                 .progress
                 .entry(video.clone())
-                .or_insert_with(|| Progress {
-                    video,
-                    position_ms: 0,
-                    duration_ms: None,
-                    watched,
-                })
+                .or_insert_with(|| Progress::new(video))
                 .watched = watched;
         }
         StoreOp::RememberStream(memory) => {

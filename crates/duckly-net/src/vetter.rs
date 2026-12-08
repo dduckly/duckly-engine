@@ -72,7 +72,9 @@ impl UrlVetter for DefaultUrlVetter {
                 matches!(scheme, "http" | "https" | "rtmp") || (local && scheme == "file")
             }
             Purpose::Media => matches!(scheme, "http" | "https") || (local && scheme == "file"),
-            Purpose::Tracker => matches!(scheme, "udp" | "http" | "https"),
+            // HTTP announces go through the BitTorrent library's own client, which follows
+            // redirects we cannot check, so remote addons get UDP trackers only (042).
+            Purpose::Tracker => scheme == "udp" || (local && matches!(scheme, "http" | "https")),
         };
         if !allowed {
             return Err(PolicyViolation::SchemeNotAllowed);
@@ -182,15 +184,26 @@ mod tests {
     }
 
     #[test]
-    fn trackers_may_use_udp_but_never_private_hosts() {
+    fn remote_trackers_are_udp_on_public_hosts_only() {
         use PolicyViolation::{PrivateAddress, SchemeNotAllowed};
         let t = |u| vet(u, Trust::Remote, Purpose::Tracker);
         assert_eq!(t("udp://tracker.example.com:1337/announce"), Ok(()));
-        assert_eq!(t("https://tracker.example.com/announce"), Ok(()));
-        assert_eq!(t("http://tracker.example.com:6969/announce"), Ok(()));
+        assert_eq!(
+            t("https://tracker.example.com/announce"),
+            Err(SchemeNotAllowed)
+        );
+        assert_eq!(
+            t("http://tracker.example.com:6969/announce"),
+            Err(SchemeNotAllowed)
+        );
         assert_eq!(t("udp://127.0.0.1:1337/announce"), Err(PrivateAddress));
-        assert_eq!(t("http://192.168.1.1/announce"), Err(PrivateAddress));
+        assert_eq!(t("udp://192.168.1.1:6969/announce"), Err(PrivateAddress));
         assert_eq!(t("udp://localhost:80"), Err(PrivateAddress));
         assert_eq!(t("wss://tracker.example.com"), Err(SchemeNotAllowed));
+
+        let local = |u| vet(u, Trust::Local, Purpose::Tracker);
+        assert_eq!(local("http://192.168.1.1:6969/announce"), Ok(()));
+        assert_eq!(local("https://tracker.lan/announce"), Ok(()));
+        assert_eq!(local("wss://tracker.lan"), Err(SchemeNotAllowed));
     }
 }

@@ -1,6 +1,7 @@
 //! When cached torrents stop and when their data is deleted. Pure: the backend reports
 //! what it has, `plan` decides, the backend carries it out (decision 039).
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -22,6 +23,31 @@ impl Default for CachePolicy {
             grace: Duration::from_secs(5 * 60),
             cache_cap: 10 * GIB,
         }
+    }
+}
+
+/// Smallest upload limit that works, in bytes per second. librqbit uploads in blocks of
+/// 16 KiB, and its rate limiter cannot let a block through that is larger than the rate.
+pub const MIN_UPLOAD_LIMIT: u32 = 32 * 1024;
+
+/// Upload speed limits in bytes per second; `None` is no limit (decision 042).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UploadLimits {
+    /// While a player streams a torrent.
+    pub while_watching: Option<NonZeroU32>,
+    /// While nothing is watched: kept files seeding in the background.
+    pub seeding: Option<NonZeroU32>,
+}
+
+impl UploadLimits {
+    /// The limit that applies now, raised to [`MIN_UPLOAD_LIMIT`].
+    pub fn now(&self, watching: bool) -> Option<NonZeroU32> {
+        let limit = if watching {
+            self.while_watching
+        } else {
+            self.seeding
+        };
+        limit.and_then(|l| NonZeroU32::new(l.get().max(MIN_UPLOAD_LIMIT)))
     }
 }
 
@@ -209,5 +235,27 @@ mod tests {
             ..torrent("watching", 50 * MIN, now)
         }];
         assert!(plan(&uses, now, &policy(10)).is_empty());
+    }
+
+    #[test]
+    fn the_upload_limit_follows_what_is_going_on() {
+        let kib = |k: u32| NonZeroU32::new(k * 1024);
+        let limits = UploadLimits {
+            while_watching: kib(500),
+            seeding: kib(100),
+        };
+        assert_eq!(limits.now(true), kib(500));
+        assert_eq!(limits.now(false), kib(100));
+        assert_eq!(
+            UploadLimits::default().now(true),
+            None,
+            "no limit by default"
+        );
+        let tiny = UploadLimits {
+            while_watching: kib(1),
+            seeding: None,
+        };
+        assert_eq!(tiny.now(true), NonZeroU32::new(MIN_UPLOAD_LIMIT));
+        assert_eq!(tiny.now(false), None);
     }
 }
