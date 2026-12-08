@@ -5,6 +5,7 @@ pub(crate) mod catalogs;
 pub(crate) mod install;
 pub(crate) mod meta;
 pub(crate) mod playback;
+pub(crate) mod preferences;
 pub(crate) mod streams;
 pub(crate) mod watching;
 

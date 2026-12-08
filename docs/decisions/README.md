@@ -46,3 +46,4 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [042: Torrent layer review: UDP trackers, upload limits, gateway connections](042-torrent-layer-review-fixes.md)
 - [043: Continue watching](043-continue-watching.md)
 - [044: What an addon offers, and where a search hit came from](044-addon-details-and-search-catalog.md)
+- [045: User preferences in the engine, presentation in the client](045-preferences.md)

@@ -9,6 +9,9 @@
 //!   addon scope <provider-id> all|catalog,meta,stream,subtitles
 //!   addon hash <provider-id> on|off
 //!   home
+//!   prefs
+//!   prefs quality 2160p|1080p|720p|480p|auto
+//!   prefs subs|audio <lang,lang...>|none
 //!   image <url>
 //!   downloads
 //!   downloads keep|seed <id> on|off
@@ -24,7 +27,9 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use duckly::model::{ContentType, MediaRef, ProviderId, ResourceKind, VideoRef};
+use duckly::model::{
+    ContentType, LangTag, MediaRef, Preferences, ProviderId, Resolution, ResourceKind, VideoRef,
+};
 use duckly::protocol::{Command, Loadable, View};
 use duckly::{EngineHandle, Options, Playback, Subscription, human_bytes};
 
@@ -40,6 +45,11 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   addon hash <provider-id> on|off    may it receive the video file hash
   home                               the first items of every feed
   continue                           started, unfinished videos, most recent first
+  prefs                              preferences the engine ranks by
+  prefs quality 2160p|1080p|720p|480p|auto
+                                     streams at this quality come first
+  prefs subs|audio <lang,lang...>|none
+                                     subtitle or audio languages, best first
   image <url>                        fetch an image the way the app does (size check)
   downloads                          downloaded (torrent) files, kept and cached
   downloads keep <id> on|off         keep after watching, or return to the cache
@@ -242,6 +252,49 @@ async fn image(h: &EngineHandle, url: &str) -> Res {
         _ => "other",
     };
     println!("image: {} bytes ({kind})", bytes.len());
+    Ok(())
+}
+
+/// Shows the preferences after `change`; saves them when `change` altered them.
+async fn prefs(h: &EngineHandle, change: impl FnOnce(&mut Preferences) -> Res) -> Res {
+    let mut sub = h.preferences();
+    let view = settle(&mut sub, |v: &View| matches!(v, View::Preferences(_))).await;
+    let Some(View::Preferences(current)) = view.as_deref() else {
+        return Ok(());
+    };
+    let mut wanted = current.clone();
+    change(&mut wanted)?;
+    let expected = wanted.clone().normalized();
+    if expected != *current {
+        h.set_preferences(wanted).await?;
+    }
+    let view = settle(
+        &mut sub,
+        |v: &View| matches!(v, View::Preferences(p) if *p == expected),
+    )
+    .await;
+    if let Some(View::Preferences(p)) = view.as_deref() {
+        let langs = |l: &[LangTag]| {
+            if l.is_empty() {
+                "none".to_string()
+            } else {
+                l.iter().map(LangTag::as_str).collect::<Vec<_>>().join(",")
+            }
+        };
+        println!(
+            "quality    {}",
+            match p.quality {
+                None => "auto",
+                Some(Resolution::P2160) => "2160p",
+                Some(Resolution::P1080) => "1080p",
+                Some(Resolution::P720) => "720p",
+                Some(Resolution::P480) => "480p",
+                Some(_) => "other",
+            }
+        );
+        println!("subtitles  {}", langs(&p.subtitle_langs));
+        println!("audio      {}", langs(&p.audio_langs));
+    }
     Ok(())
 }
 
@@ -532,6 +585,39 @@ async fn run() -> Res {
                 scopes: parse_scopes(scopes)?,
             };
             h.dispatch(cmd).await.map_err(Into::into)
+        }
+        ["prefs"] => prefs(&h, |_| Ok(())).await,
+        ["prefs", "quality", q] => {
+            let quality = match *q {
+                "auto" => None,
+                "2160p" | "4k" => Some(Resolution::P2160),
+                "1080p" => Some(Resolution::P1080),
+                "720p" => Some(Resolution::P720),
+                "480p" => Some(Resolution::P480),
+                other => return Err(format!("unknown quality `{other}`").into()),
+            };
+            prefs(&h, |p| {
+                p.quality = quality;
+                Ok(())
+            })
+            .await
+        }
+        ["prefs", which @ ("subs" | "audio"), langs] => {
+            let list: Vec<LangTag> = if *langs == "none" {
+                Vec::new()
+            } else {
+                langs.split(',').map(LangTag::new).collect()
+            };
+            let subs = *which == "subs";
+            prefs(&h, move |p| {
+                if subs {
+                    p.subtitle_langs = list;
+                } else {
+                    p.audio_langs = list;
+                }
+                Ok(())
+            })
+            .await
         }
         ["addon", "hash", id, on @ ("on" | "off")] => {
             let cmd = Command::SetSendVideoHash {

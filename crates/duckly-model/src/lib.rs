@@ -8,6 +8,7 @@ mod downloads;
 mod failure;
 mod ids;
 mod parsed;
+mod preferences;
 mod redact;
 mod routing;
 mod streams;
@@ -25,6 +26,7 @@ pub use downloads::{DownloadActivity, DownloadInfo};
 pub use failure::{FailureKind, NetErrorKind, Phase, PolicyViolation, Unsupported};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
 pub use parsed::{Parsed, Warning};
+pub use preferences::{MAX_LANGS, Preferences};
 pub use redact::Redacted;
 pub use routing::{Eligibility, NotEligibleReason, eligible};
 pub use streams::{

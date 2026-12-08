@@ -9,7 +9,7 @@ use duckly_protocol::{Command, QueryKind};
 
 use crate::fanout::{abandon, record, stop_requests};
 use crate::flows::catalogs::{self, ShelfSpec};
-use crate::flows::{addons, install, meta, playback, streams, watching};
+use crate::flows::{addons, install, meta, playback, preferences, streams, watching};
 use crate::health::CallResult;
 use crate::{Effect, Msg, QueryData, State, TimerId};
 
@@ -69,6 +69,7 @@ fn command(state: &mut State, cmd: Command, now: Instant) -> Vec<Effect> {
         } => playback::prepare(state, &stream, video, keep),
         Command::PlayerReport(report) => playback::report(state, report, now),
         Command::MarkWatched { video, watched } => playback::mark_watched(state, &video, watched),
+        Command::SetPreferences(prefs) => preferences::set(state, prefs),
         _ => Vec::new(),
     }
 }
@@ -80,6 +81,7 @@ fn subscribe(state: &mut State, id: QueryId, kind: QueryKind, now: Instant) -> V
     let started = match kind.clone() {
         QueryKind::Addons => addons::subscribe(state, id, kind),
         QueryKind::Continue => watching::subscribe(state, id, kind),
+        QueryKind::Preferences => preferences::subscribe(state, id, kind),
         QueryKind::Home => catalogs::subscribe_home(state, id, kind, now),
         QueryKind::Shelf {
             provider,

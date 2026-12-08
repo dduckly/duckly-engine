@@ -8,7 +8,8 @@ use std::time::Duration;
 use duckly_core::Msg;
 use duckly_model::DownloadInfo;
 use duckly_model::{
-    ContentType, Extras, MediaRef, ProviderId, QueryId, StreamId, SubtitleHints, Url, VideoRef,
+    ContentType, Extras, MediaRef, Preferences, ProviderId, QueryId, StreamId, SubtitleHints, Url,
+    VideoRef,
 };
 use duckly_ports::{Bytes, DownloadError, Downloads};
 use duckly_protocol::{
@@ -193,6 +194,11 @@ impl EngineHandle {
         self.subscribe(QueryKind::Continue)
     }
 
+    /// The user's preferences as the engine applies them (`View::Preferences`).
+    pub fn preferences(&self) -> Subscription {
+        self.subscribe(QueryKind::Preferences)
+    }
+
     /// Sends any command (raw protocol access).
     pub async fn dispatch(&self, cmd: Command) -> Result<(), EngineClosed> {
         self.inbox
@@ -374,6 +380,12 @@ impl EngineHandle {
     /// Progress from the player.
     pub async fn report(&self, report: PlayerReport) -> Result<(), EngineClosed> {
         self.dispatch(Command::PlayerReport(report)).await
+    }
+
+    /// Replaces the user's preferences; open stream and subtitle lists are ranked again
+    /// and the new values are saved.
+    pub async fn set_preferences(&self, prefs: Preferences) -> Result<(), EngineClosed> {
+        self.dispatch(Command::SetPreferences(prefs)).await
     }
 
     /// Human-readable breakdown of a subscription: who answered, who failed and why.

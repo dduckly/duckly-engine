@@ -8,17 +8,21 @@ use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use duckly_model::{
-    ContentType, MediaRef, ProviderDescriptor, ProviderId, StreamId, Timestamp, Url, VideoRef,
+    ContentType, MediaRef, Preferences, ProviderDescriptor, ProviderId, StreamId, Timestamp, Url,
+    VideoRef,
 };
 use duckly_ports::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{MEMORY_LIMIT, store_error};
 
 /// Schema steps. Step `n` moves `user_version` from `n` to `n + 1`. Never edit a step that
 /// shipped; add a new one.
+/// The only profile until a server wrapper has users.
+const PROFILE: &str = "default";
+
 const MIGRATIONS: &[&str] = &[
     r"
 CREATE TABLE providers (
@@ -57,6 +61,13 @@ ALTER TABLE progress ADD COLUMN title TEXT;
 ALTER TABLE progress ADD COLUMN video_title TEXT;
 ALTER TABLE progress ADD COLUMN poster TEXT;
 ALTER TABLE progress ADD COLUMN updated_at INTEGER;
+",
+    r"
+-- The user's preferences as JSON, per profile; one profile `default` for now (decision 045).
+CREATE TABLE preferences (
+    profile TEXT PRIMARY KEY NOT NULL,
+    data TEXT NOT NULL
+);
 ",
 ];
 
@@ -203,10 +214,21 @@ fn load(conn: &Connection) -> rusqlite::Result<StoreSnapshot> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    // Saved preferences that no longer parse fall back to the defaults.
+    let preferences = conn
+        .query_row(
+            "SELECT data FROM preferences WHERE profile = ?1",
+            params![PROFILE],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|json| serde_json::from_str::<Preferences>(&json).ok());
+
     Ok(StoreSnapshot {
         providers,
         progress,
         memory,
+        preferences,
     })
 }
 
@@ -298,6 +320,15 @@ fn apply(conn: &mut Connection, op: StoreOp) -> Result<(), StoreError> {
             )
             .map_err(store_error)?;
         }
+        StoreOp::SetPreferences(p) => {
+            let json = serde_json::to_string(&p).map_err(store_error)?;
+            conn.execute(
+                "INSERT INTO preferences (profile, data) VALUES (?1, ?2)
+                 ON CONFLICT(profile) DO UPDATE SET data = excluded.data",
+                params![PROFILE, json],
+            )
+            .map_err(store_error)?;
+        }
         StoreOp::RememberStream(m) => {
             let tx = conn.transaction().map_err(store_error)?;
             tx.execute(
@@ -341,7 +372,6 @@ impl Store for SqliteStore {
 /// Used by tests to check that `user_version` matches the number of steps.
 #[cfg(test)]
 pub(crate) fn schema_version(store: &SqliteStore) -> Option<i64> {
-    use rusqlite::OptionalExtension;
     let conn = store.lock().ok()?;
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
         .optional()
@@ -351,3 +381,10 @@ pub(crate) fn schema_version(store: &SqliteStore) -> Option<i64> {
 
 #[cfg(test)]
 pub(crate) const STEPS: usize = MIGRATIONS.len();
+
+/// Runs raw SQL against the store (tests only).
+#[cfg(test)]
+pub(crate) fn execute(store: &SqliteStore, sql: &str) {
+    let conn = store.lock().expect("lock");
+    conn.execute_batch(sql).expect("sql runs");
+}

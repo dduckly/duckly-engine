@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use duckly_model::{Codec, LangTag};
+use duckly_model::{Codec, LangTag, Preferences, Resolution};
 
 /// Circuit breaker settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +60,12 @@ pub struct Config {
     pub progress_interval: Duration,
     /// How long an install preview can be confirmed.
     pub preview_ttl: Duration,
-    /// Preferred languages for audio and subtitles, best first.
+    /// Preferred audio languages, best first.
     pub preferred_langs: Vec<LangTag>,
+    /// Preferred subtitle languages: the preferred one, then fallbacks.
+    pub subtitle_langs: Vec<LangTag>,
+    /// Streams at this resolution are listed first; `None` is Auto.
+    pub preferred_quality: Option<Resolution>,
     /// Preferred video codec.
     pub preferred_codec: Option<Codec>,
     /// Streams bigger than this get a penalty.
@@ -90,11 +94,31 @@ impl Default for Config {
             progress_interval: Duration::from_secs(10),
             preview_ttl: Duration::from_secs(600),
             preferred_langs: vec![LangTag::new("en")],
+            subtitle_langs: vec![LangTag::new("en")],
+            preferred_quality: None,
             preferred_codec: None,
             max_size: None,
             hide_unsupported: true,
             resolvable: BTreeSet::new(),
             refresh_every: Duration::from_secs(24 * 60 * 60),
         }
+    }
+}
+
+impl Config {
+    /// The user's preferences as the engine applies them (decision 045).
+    pub fn preferences(&self) -> Preferences {
+        Preferences {
+            audio_langs: self.preferred_langs.clone(),
+            subtitle_langs: self.subtitle_langs.clone(),
+            quality: self.preferred_quality,
+        }
+    }
+
+    /// Takes over the user's preferences.
+    pub fn apply(&mut self, prefs: &Preferences) {
+        self.preferred_langs.clone_from(&prefs.audio_langs);
+        self.subtitle_langs.clone_from(&prefs.subtitle_langs);
+        self.preferred_quality = prefs.quality;
     }
 }

@@ -108,6 +108,7 @@ pub(crate) fn reorder(state: &mut State, order: Vec<ProviderId>) -> Vec<Effect> 
 /// Startup: take over saved providers, progress and memory.
 pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -> Vec<Effect> {
     let mut effects = Vec::new();
+    let snapshot_preferences = snapshot.preferences;
     for saved in snapshot.providers {
         effects.push(Effect::RegisterProvider(saved.clone()));
         state.providers.insert(
@@ -125,6 +126,9 @@ pub(crate) fn loaded(state: &mut State, snapshot: StoreSnapshot, now: Instant) -
         state.progress.insert(progress.video.clone(), progress);
     }
     super::watching::rank_loaded(state);
+    if let Some(prefs) = &snapshot_preferences {
+        super::preferences::apply(state, prefs);
+    }
     state.memory = snapshot.memory;
     state.providers_changed();
     if !state.providers.is_empty() {

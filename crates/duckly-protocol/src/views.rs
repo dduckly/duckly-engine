@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use duckly_model::{
     CatalogDescriptor, ContentType, FailureKind, MediaDetails, MediaPreview, MediaRef,
-    NotEligibleReason, ProviderId, ResourceKind, StreamCandidate, SubtitleCandidate, Unsupported,
-    Url, VideoRef,
+    NotEligibleReason, Preferences, ProviderId, ResourceKind, StreamCandidate, SubtitleCandidate,
+    Unsupported, Url, VideoRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -338,4 +338,6 @@ pub enum View {
     Subtitles(SubtitlesView),
     /// See `ContinueView`.
     Continue(ContinueView),
+    /// The user's preferences.
+    Preferences(Preferences),
 }

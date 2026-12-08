@@ -925,3 +925,37 @@ async fn continue_watching_comes_through_the_handle_and_saves_carry_a_time() {
         "the engine stamps every save"
     );
 }
+
+#[tokio::test]
+async fn preferences_go_through_the_handle_and_are_saved() {
+    let store = Arc::new(FakeStore {
+        snapshot: StoreSnapshot::default(),
+        ops: Mutex::new(Vec::new()),
+    });
+    let engine = Engine::builder()
+        .store(store.clone())
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }))
+        .build()
+        .await
+        .expect("engine starts");
+    let handle = engine.handle();
+    let mut prefs = handle.preferences();
+    let wanted = duckly_model::Preferences {
+        quality: Some(duckly_model::Resolution::P1080),
+        ..duckly_model::Preferences::default()
+    };
+    handle
+        .set_preferences(wanted.clone())
+        .await
+        .expect("engine runs");
+    prefs
+        .wait_until(|v| matches!(v, View::Preferences(p) if *p == wanted))
+        .await
+        .expect("the view follows");
+    drop(prefs);
+    engine.shutdown().await;
+    let ops = store.ops.lock().expect("lock");
+    assert!(ops.contains(&StoreOp::SetPreferences(wanted)));
+}

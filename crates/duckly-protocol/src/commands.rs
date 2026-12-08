@@ -1,8 +1,8 @@
 //! What a client can ask for.
 
 use duckly_model::{
-    ContentType, Extras, MediaRef, ProviderId, QueryId, ResourceKind, StreamId, SubtitleHints,
-    VideoRef,
+    ContentType, Extras, MediaRef, Preferences, ProviderId, QueryId, ResourceKind, StreamId,
+    SubtitleHints, VideoRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,8 @@ pub enum QueryKind {
     Streams(VideoRef),
     /// Videos started but not finished, most recent first (decision 043).
     Continue,
+    /// The user's preferences (decision 045).
+    Preferences,
     /// Subtitles for one video.
     Subtitles {
         /// The video.
@@ -144,6 +146,9 @@ pub enum Command {
         /// New state.
         watched: bool,
     },
+    /// Replace the user's preferences (all fields at once). Open stream and subtitle
+    /// lists are ranked again.
+    SetPreferences(Preferences),
 }
 
 #[cfg(test)]

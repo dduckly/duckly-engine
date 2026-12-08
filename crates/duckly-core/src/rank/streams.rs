@@ -49,6 +49,28 @@ impl Scorer for ResolutionScorer {
     }
 }
 
+/// The user's preferred quality beats every other rule (decision 045).
+struct QualityScorer;
+impl Scorer for QualityScorer {
+    fn score(&self, s: &StreamCandidate, ctx: &RankCtx<'_>) -> Option<ScoreReason> {
+        let wanted = ctx.cfg.preferred_quality?;
+        (s.attrs.resolution? == wanted).then(|| ScoreReason {
+            label: format!("preferred quality {}", label_of(wanted)),
+            points: 1000,
+        })
+    }
+}
+
+fn label_of(r: Resolution) -> &'static str {
+    match r {
+        Resolution::P480 => "480p",
+        Resolution::P720 => "720p",
+        Resolution::P1080 => "1080p",
+        Resolution::P2160 => "2160p",
+        _ => "other",
+    }
+}
+
 struct CodecScorer;
 impl Scorer for CodecScorer {
     fn score(&self, s: &StreamCandidate, ctx: &RankCtx<'_>) -> Option<ScoreReason> {
@@ -138,6 +160,7 @@ impl Scorer for ProviderScorer {
 /// The default scorers, in order.
 pub fn default_scorers() -> Vec<Box<dyn Scorer>> {
     vec![
+        Box::new(QualityScorer),
         Box::new(ResolutionScorer),
         Box::new(CodecScorer),
         Box::new(SizeScorer),

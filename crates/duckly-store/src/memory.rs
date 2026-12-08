@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use duckly_model::{ProviderId, VideoRef};
+use duckly_model::{Preferences, ProviderId, VideoRef};
 use duckly_ports::{
     Progress, Store, StoreError, StoreOp, StoreSnapshot, StoredProvider, StreamMemory,
 };
@@ -16,6 +16,7 @@ struct Inner {
     providers: BTreeMap<ProviderId, StoredProvider>,
     progress: BTreeMap<VideoRef, Progress>,
     memory: Vec<StreamMemory>,
+    preferences: Option<Preferences>,
 }
 
 /// A store that forgets everything when dropped.
@@ -79,6 +80,7 @@ fn apply(inner: &mut Inner, op: StoreOp) {
             let extra = inner.memory.len().saturating_sub(MEMORY_LIMIT);
             inner.memory.drain(..extra);
         }
+        StoreOp::SetPreferences(preferences) => inner.preferences = Some(preferences),
         _ => {}
     }
 }
@@ -93,6 +95,7 @@ impl Store for MemoryStore {
             providers,
             progress: inner.progress.values().cloned().collect(),
             memory: inner.memory.clone(),
+            preferences: inner.preferences.clone(),
         })
     }
 

@@ -2,7 +2,8 @@
 
 use async_trait::async_trait;
 use duckly_model::{
-    MediaRef, ProviderDescriptor, ProviderId, ResourceKind, StreamId, Timestamp, Url, VideoRef,
+    MediaRef, Preferences, ProviderDescriptor, ProviderId, ResourceKind, StreamId, Timestamp, Url,
+    VideoRef,
 };
 
 /// An installed provider as it is saved.
@@ -96,6 +97,8 @@ pub enum StoreOp {
     },
     /// Remember a stream that played.
     RememberStream(StreamMemory),
+    /// Replace the user's preferences (decision 045).
+    SetPreferences(Preferences),
 }
 
 /// Everything loaded at startup.
@@ -107,6 +110,8 @@ pub struct StoreSnapshot {
     pub progress: Vec<Progress>,
     /// Streams that played.
     pub memory: Vec<StreamMemory>,
+    /// Saved preferences; `None` until the user saves any (or when they no longer parse).
+    pub preferences: Option<Preferences>,
 }
 
 /// The store could not do its job.

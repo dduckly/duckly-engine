@@ -1,8 +1,8 @@
 //! One test suite, run against every `Store` implementation.
 
 use duckly_model::{
-    ContentType, MediaRef, ProviderDescriptor, ProviderFlags, ProviderId, ProviderKind, StreamId,
-    Timestamp, Url, VideoRef,
+    ContentType, LangTag, MediaRef, Preferences, ProviderDescriptor, ProviderFlags, ProviderId,
+    ProviderKind, Resolution, StreamId, Timestamp, Url, VideoRef,
 };
 use duckly_ports::{Progress, Store, StoreOp, StoredProvider, StreamMemory};
 use futures::executor::block_on;
@@ -140,6 +140,26 @@ fn contract(store: &dyn Store) {
         Some("g".to_string())
     );
     continue_watching_fields(store);
+    preferences(store);
+}
+
+/// Preferences start unsaved and the last save wins.
+fn preferences(store: &dyn Store) {
+    assert_eq!(
+        block_on(store.load_snapshot()).expect("load").preferences,
+        None
+    );
+    let mut prefs = Preferences {
+        quality: Some(Resolution::P1080),
+        ..Preferences::default()
+    };
+    apply(store, StoreOp::SetPreferences(prefs.clone()));
+    prefs.subtitle_langs = vec![LangTag::new("sr"), LangTag::new("en")];
+    apply(store, StoreOp::SetPreferences(prefs.clone()));
+    assert_eq!(
+        block_on(store.load_snapshot()).expect("load").preferences,
+        Some(prefs)
+    );
 }
 
 /// What continue watching needs survives, and a later save without it keeps it.
@@ -245,4 +265,16 @@ fn a_version_1_database_is_upgraded_in_place() {
         .expect("the old progress survived");
     assert_eq!(progress.position_ms, 5_000);
     assert_eq!(progress.media, None, "unknown until it is played again");
+}
+
+#[test]
+fn preferences_that_no_longer_parse_fall_back_to_the_defaults() {
+    let conn = rusqlite::Connection::open_in_memory().expect("open");
+    let store = SqliteStore::from_connection(conn).expect("migrates");
+    crate::sqlite::execute(
+        &store,
+        "INSERT INTO preferences (profile, data) VALUES ('default', '{\"quality\": 7}')",
+    );
+    let snapshot = block_on(store.load_snapshot()).expect("a bad row does not fail the load");
+    assert_eq!(snapshot.preferences, None);
 }

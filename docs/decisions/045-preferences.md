@@ -1,0 +1,13 @@
+# 045: User preferences in the engine, presentation in the client
+
+- **Status:** accepted (2026-12-08). The full split of the app's settings screen is in the Project doc `claude/duckly-preferences.md`.
+- **Context:** The app's settings screen mixes settings that change what the engine does (which streams and subtitles come first) with settings about presentation and the device (theme, player, subtitle size). A later server wrapper serves many users and many devices: the first kind belongs to a user and should follow them, the second belongs to a device and the server never needs it. `Config` could only be set when the engine starts.
+- **Decision:**
+  - **Rule:** the engine keeps a setting when it changes what the engine does for the user (ranking, requests, what addons receive). The client keeps presentation and device settings in its own storage (the app: a file in its data folder; a web client: the browser).
+  - Engine preferences now: `Preferences { audio_langs, subtitle_langs, quality }` in `duckly-model`, `#[serde(default)]` so fields can be added without breaking saved data. Defaults: English audio and subtitles, quality Auto (`None`).
+  - `Command::SetPreferences(Preferences)` replaces them all at once (`EngineHandle::set_preferences`). The core cleans them (lowercase tags, no repeats, at most 5 per list), applies them to `Config` (`preferred_langs` for audio, the new `subtitle_langs` and `preferred_quality`), marks open stream, subtitle and preferences views as changed, and saves them. Sending the same values again does nothing.
+  - `QueryKind::Preferences` → `View::Preferences(Preferences)` (`EngineHandle::preferences()`), computed from `Config::preferences()`.
+  - Ranking: subtitles use `subtitle_langs` (before: the audio list). New `QualityScorer`: a stream at the preferred resolution gets +1000, labelled "preferred quality 720p", so it is listed before every other stream; the usual scorers order the rest.
+  - Storage: store migration 4 adds `preferences (profile TEXT PRIMARY KEY, data TEXT)`; the JSON is saved under profile `default`. A row that no longer parses loads as no saved preferences (defaults), it does not fail the startup. `StoreSnapshot.preferences` is `None` until the user saves.
+  - CLI: `prefs`, `prefs quality 2160p|1080p|720p|480p|auto`, `prefs subs|audio <lang,...>|none`.
+- **Consequences:** A server wrapper adds the profile to the store key and keeps one preferences value per user; the commands stay the same. The client never stores engine preferences itself; it reads the view and writes with `SetPreferences`. Preferences that only the client acts on (autoplay, player, theme, showing unsupported streams) are not in the engine.

@@ -211,6 +211,7 @@ pub fn view_with(state: &State, id: QueryId, now: Instant, rankers: &Rankers) ->
     let view = match &query.data {
         QueryData::Addons => View::Addons(addons_view(state, now)),
         QueryData::Continue => View::Continue(crate::flows::watching::view(state)),
+        QueryData::Preferences => View::Preferences(state.cfg.preferences()),
         QueryData::Search { text, results } => View::Search(SearchView {
             query: text.clone(),
             hits: rank_hits(
@@ -284,7 +285,7 @@ pub fn view_with(state: &State, id: QueryId, now: Instant, rankers: &Rankers) ->
                     .flat_map(|c| c.embedded_subtitles.iter().cloned()),
             );
             View::Subtitles(SubtitlesView {
-                items: rank_subtitles(all, &state.cfg.preferred_langs),
+                items: rank_subtitles(all, &state.cfg.subtitle_langs),
                 outcomes: outcomes(state, query),
                 complete,
             })

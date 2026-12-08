@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use duckly_model::{
-    Capability, CatalogDescriptor, ContentType, ExtraDef, FailureKind, MediaDetails, MediaPreview,
-    MediaRef, Page, Parsed, Phase, ProviderDescriptor, ProviderFlags, ProviderId, ProviderKind,
-    QueryId, RequestId, ResourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamId,
-    StreamSource, Unsupported, Url, VideoRef,
+    Capability, CatalogDescriptor, ContentType, ExtraDef, FailureKind, LangTag, MediaDetails,
+    MediaPreview, MediaRef, Page, Parsed, Phase, Preferences, ProviderDescriptor, ProviderFlags,
+    ProviderId, ProviderKind, QueryId, RequestId, Resolution, ResourceKind, StreamAttrs,
+    StreamCandidate, StreamHints, StreamId, StreamSource, SubtitleCandidate, Unsupported, Url,
+    VideoRef,
 };
 use duckly_ports::{
     ByteSource, ProviderError, ProviderRequest, ProviderResponse, Resolved, StoreOp,
@@ -1693,4 +1694,121 @@ fn the_addons_view_shows_what_an_addon_offers() {
     let b = v.providers.get(1).expect("b");
     assert_eq!(b.configure_url, None, "no settings page, no link");
     assert_eq!(b.description, None);
+}
+
+// ---- preferences ----------------------------------------------------------------
+
+fn prefs_view(h: &Harness, query: u64) -> Preferences {
+    let View::Preferences(p) = h.view(query) else {
+        panic!("a preferences view")
+    };
+    p
+}
+
+#[test]
+fn preferred_quality_moves_matching_streams_first_and_is_saved() {
+    let mut h = Harness::new().with(full("a"));
+    h.send(subscribe(5, QueryKind::Preferences));
+    assert_eq!(prefs_view(&h, 5), Preferences::default());
+
+    let fx = h.send(subscribe(1, QueryKind::Streams(video())));
+    let src = |n: u32| StreamSource::Url {
+        url: url(&format!("https://v.example.invalid/{n}.mp4")),
+    };
+    h.respond(
+        req_for(&fx, "a"),
+        streams_answer(vec![
+            candidate("a", "uhd", src(1), "2160p"),
+            candidate("a", "hd", src(2), "720p"),
+        ]),
+    );
+    let first = |h: &Harness| {
+        let View::Streams(v) = h.view(1) else {
+            panic!("streams")
+        };
+        v.items.first().map(|r| r.stream.id.as_str().to_string())
+    };
+    assert_eq!(
+        first(&h).as_deref(),
+        Some("uhd"),
+        "Auto: best resolution first"
+    );
+
+    h.state.touched.clear();
+    let wanted = Preferences {
+        quality: Some(Resolution::P720),
+        subtitle_langs: vec![LangTag::new("SR"), LangTag::new("en"), LangTag::new("sr")],
+        ..Preferences::default()
+    };
+    let fx = h.send(Command::SetPreferences(wanted));
+    let saved = Preferences {
+        quality: Some(Resolution::P720),
+        subtitle_langs: vec![LangTag::new("sr"), LangTag::new("en")],
+        ..Preferences::default()
+    };
+    assert_eq!(
+        fx,
+        vec![Effect::Persist(StoreOp::SetPreferences(saved.clone()))],
+        "saved once, cleaned up"
+    );
+    assert!(
+        h.state.touched.contains(&QueryId(1)),
+        "streams ranked again"
+    );
+    assert!(
+        h.state.touched.contains(&QueryId(5)),
+        "preferences view updated"
+    );
+    assert_eq!(first(&h).as_deref(), Some("hd"));
+    let View::Streams(v) = h.view(1) else {
+        panic!("streams")
+    };
+    let reasons: Vec<&str> = v.items[0]
+        .reasons
+        .iter()
+        .map(|r| r.label.as_str())
+        .collect();
+    assert!(reasons.contains(&"preferred quality 720p"), "{reasons:?}");
+    assert_eq!(prefs_view(&h, 5), saved);
+
+    // The same again changes nothing.
+    assert!(h.send(Command::SetPreferences(saved)).is_empty());
+}
+
+#[test]
+fn subtitle_languages_order_subtitles_and_saved_ones_apply_at_start() {
+    let mut h = Harness::new().with(full("a"));
+    h.msg(Msg::Loaded(duckly_ports::StoreSnapshot {
+        preferences: Some(Preferences {
+            subtitle_langs: vec![LangTag::new("sr"), LangTag::new("en")],
+            ..Preferences::default()
+        }),
+        ..Default::default()
+    }));
+    let fx = h.send(subscribe(
+        1,
+        QueryKind::Subtitles {
+            video: video(),
+            hints: duckly_model::SubtitleHints::default(),
+        },
+    ));
+    let sub = |lang: &str| SubtitleCandidate {
+        url: url(&format!("https://s.example.invalid/{lang}.srt")),
+        lang: LangTag::new(lang),
+        origin: duckly_model::SubOrigin::Provider,
+        provider: Some(ProviderId::new("a")),
+    };
+    h.respond(
+        req_for(&fx, "a"),
+        Ok(Parsed::clean(ProviderResponse::Subtitles(vec![
+            sub("de"),
+            sub("en"),
+            sub("sr"),
+        ]))),
+    );
+    let View::Subtitles(v) = h.view(1) else {
+        panic!("subtitles")
+    };
+    let langs: Vec<&str> = v.items.iter().map(|s| s.lang.as_str()).collect();
+    assert_eq!(&langs[..2], ["sr", "en"]);
 }

@@ -152,6 +152,8 @@ pub enum QueryData {
     },
     /// Continue watching; computed from `State::progress`.
     Continue,
+    /// The user's preferences; computed from `State::cfg`.
+    Preferences,
 }
 
 /// A live query.
