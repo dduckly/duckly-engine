@@ -474,6 +474,40 @@ async fn a_kept_file_completes_seeds_and_survives_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cached_downloads_are_listed_after_a_restart_and_come_back_paused() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mut swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(false).await;
+        bytes.read_at(0, 1000).await.expect("read");
+        drop(bytes);
+        let before = swarm.backend.list().await;
+        assert_eq!(before.len(), 1);
+        assert!(!before[0].kept);
+
+        // A new start: the list is complete before any playback, and nothing runs.
+        swarm.restart().await;
+        let after = swarm.backend.list().await;
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert_eq!(after[0].id, before[0].id);
+        assert!(
+            after[0].paused && !after[0].kept && !after[0].watching,
+            "{after:?}"
+        );
+
+        // Playing it again works.
+        let bytes = swarm.play(false).await;
+        assert_eq!(
+            bytes.read_at(0, 16).await.expect("read").len(),
+            16,
+            "a paused cached torrent plays again"
+        );
+    })
+    .await
+    .expect("finished within 120 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cached_file_can_be_kept_later_and_released_again() {
     needs_ipv6!();
     tokio::time::timeout(Duration::from_secs(120), async {

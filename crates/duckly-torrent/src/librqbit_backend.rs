@@ -167,14 +167,33 @@ impl LibrqbitBackend {
         }
     }
 
-    /// Starts librqbit now when there are kept torrents, so they resume seeding after a
-    /// restart without waiting for the first playback. Without kept torrents it does
-    /// nothing (librqbit then starts with the first torrent).
+    /// Called once at engine start (decision 048). When anything was downloaded before
+    /// (kept, or cached and saved in librqbit's session), librqbit starts now, so the
+    /// downloads list is complete right away and kept torrents seed on. Cached torrents
+    /// come back paused: nobody is watching them. With nothing on disk it does nothing
+    /// (librqbit then starts with the first torrent).
     pub async fn resume(&self) -> Result<(), BackendError> {
-        if lock(&self.inner.kept).is_empty() {
+        let saved = std::fs::read_to_string(session_file(&self.inner.cfg.download_dir))
+            .is_ok_and(|json| session_has_torrents(&json));
+        if lock(&self.inner.kept).is_empty() && !saved {
             return Ok(());
         }
-        self.inner.session().await.map(|_| ())
+        let session = self.inner.session().await?;
+        let handles: Vec<Arc<ManagedTorrent>> =
+            session.with_torrents(|torrents| torrents.map(|(_, h)| h.clone()).collect());
+        for handle in handles {
+            let hash = handle.info_hash().as_string();
+            let kept = lock(&self.inner.kept).contains_key(&hash);
+            // A playback that started in the meantime keeps its torrent running.
+            let watched = lock(&self.inner.uses)
+                .get(&hash)
+                .is_some_and(|u| u.open > 0);
+            if !kept && !watched && !handle.is_paused() {
+                // A failed pause is caught by the sweeper after the grace period.
+                let _ = session.pause(&handle).await;
+            }
+        }
+        Ok(())
     }
 
     /// Runs the cache policy once, as if it were `now` (normally every `sweep_every`).
@@ -531,6 +550,17 @@ impl ByteSource for TorrentFileSource {
     }
 }
 
+/// Where librqbit keeps its session (torrents and their progress).
+fn session_file(download_dir: &std::path::Path) -> PathBuf {
+    download_dir.join(".session").join("session.json")
+}
+
+/// Whether librqbit's saved session lists any torrent. Its JSON names every torrent
+/// with an `info_hash` field; an empty session is `{"torrents":{}}`.
+fn session_has_torrents(json: &str) -> bool {
+    json.contains("\"info_hash\"")
+}
+
 /// Peers, speeds and state from librqbit's statistics.
 fn activity(stats: &TorrentStats, read_at: Option<u64>) -> DownloadActivity {
     let live = stats.live.as_ref();
@@ -659,5 +689,23 @@ impl Downloads for LibrqbitBackend {
             self.inner.save_kept();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_session_with_torrents_starts_librqbit() {
+        assert!(!session_has_torrents(r#"{"torrents":{}}"#));
+        assert!(!session_has_torrents(""));
+        assert!(session_has_torrents(
+            r#"{"torrents":{"0":{"info_hash":"aa","trackers":[],"output_folder":"/x","only_files":[0],"is_paused":true}}}"#
+        ));
+        assert_eq!(
+            session_file(std::path::Path::new("/data/torrents")),
+            PathBuf::from("/data/torrents/.session/session.json")
+        );
     }
 }
