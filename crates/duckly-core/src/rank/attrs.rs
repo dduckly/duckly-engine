@@ -1,7 +1,9 @@
 //! Guessing stream attributes from free text (Strategy: `AttributeParser`).
 //! Heuristic by nature: raw strings are always kept next to the result.
 
-use duckly_model::{Codec, Hdr, LangTag, Resolution, SourceKind, StreamAttrs};
+use duckly_model::{
+    AudioChannels, AudioFormat, Codec, Hdr, LangTag, Resolution, SourceKind, StreamAttrs,
+};
 
 /// Extracts attributes from a stream's name and title.
 pub trait AttributeParser: Send + Sync {
@@ -184,6 +186,73 @@ fn audio_langs(text: &str, t: &[String]) -> Vec<LangTag> {
     out
 }
 
+/// A token that is `name` followed only by digits (`ddp5` from `DDP5.1`, `aac2`).
+fn with_digits(t: &[String], name: &str) -> bool {
+    t.iter().any(|w| {
+        w.strip_prefix(name)
+            .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// The best audio format named. Checked best first, because releases often list a
+/// core track too (`TrueHD 7.1 Atmos`, `DTS-HD MA` contains `DTS`).
+fn audio(t: &[String]) -> Option<AudioFormat> {
+    if has(t, &["truehd"]) || has_pair(t, "true", "hd") {
+        Some(AudioFormat::TrueHd)
+    } else if has(t, &["dtsx"]) || has_pair(t, "dts", "x") {
+        Some(AudioFormat::DtsX)
+    } else if has(t, &["dtshd", "dtsma"]) || has_pair(t, "dts", "hd") {
+        Some(AudioFormat::DtsHdMa)
+    } else if has(t, &["dts"]) {
+        Some(AudioFormat::Dts)
+    } else if has(t, &["eac3", "ddp", "dd+"]) || with_digits(t, "ddp") || with_digits(t, "dd+") {
+        Some(AudioFormat::Eac3)
+    } else if has(t, &["ac3", "dd"]) || with_digits(t, "dd") || has_pair(t, "dolby", "digital") {
+        Some(AudioFormat::Ac3)
+    } else if has(t, &["flac"]) {
+        Some(AudioFormat::Flac)
+    } else if has(t, &["aac"]) || with_digits(t, "aac") {
+        Some(AudioFormat::Aac)
+    } else if has(t, &["opus"]) {
+        Some(AudioFormat::Opus)
+    } else if has(t, &["mp3"]) {
+        Some(AudioFormat::Mp3)
+    } else {
+        None
+    }
+}
+
+/// The most channels named: `7.1`, `5.1`, `2.0`, `1.0`, alone or glued to a format
+/// (`DDP5.1`, `AAC2.0`), but not inside a longer number.
+fn channels(text: &str) -> Option<AudioChannels> {
+    let lower = text.to_lowercase();
+    let bytes = lower.as_bytes();
+    let found = |layout: &str| {
+        lower.match_indices(layout).any(|(at, _)| {
+            let digit =
+                |i: Option<usize>| i.and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_digit);
+            let dot = |i: Option<usize>| i.and_then(|i| bytes.get(i)) == Some(&b'.');
+            let end = at + layout.len();
+            // `15.1` or `1.5.1` before, `5.10` or `2.0.1` after: part of another number.
+            let glued_before =
+                digit(at.checked_sub(1)) || (dot(at.checked_sub(1)) && digit(at.checked_sub(2)));
+            let glued_after = digit(Some(end)) || (dot(Some(end)) && digit(Some(end + 1)));
+            !glued_before && !glued_after
+        })
+    };
+    if found("7.1") {
+        Some(AudioChannels::Surround71)
+    } else if found("5.1") {
+        Some(AudioChannels::Surround51)
+    } else if found("2.0") {
+        Some(AudioChannels::Stereo)
+    } else if found("1.0") {
+        Some(AudioChannels::Mono)
+    } else {
+        None
+    }
+}
+
 /// Seeders as torrent addons write them: `👤 123`, `Seeders: 123`, `seeds 12`.
 fn seeders(text: &str) -> Option<u32> {
     let number_after = |rest: &str| {
@@ -216,6 +285,9 @@ impl AttributeParser for DefaultAttributeParser {
             size_bytes: size(&text),
             audio_langs: audio_langs(&text, &t),
             seeders: seeders(&text),
+            audio: audio(&t),
+            atmos: has(&t, &["atmos"]),
+            channels: channels(&text),
             confidence: 0.0,
         };
         let found = [
@@ -333,5 +405,53 @@ mod tests {
         assert_eq!(p("x", "seeds 0").seeders, Some(0));
         assert_eq!(p("x", "Film 1080p 2 GB").seeders, None);
         assert_eq!(p("x", "👤 many").seeders, None);
+    }
+
+    #[test]
+    fn audio_formats_best_first() {
+        let cases = [
+            ("Film.2160p.TrueHD.7.1.Atmos", Some(AudioFormat::TrueHd)),
+            ("DTS-HD MA 5.1", Some(AudioFormat::DtsHdMa)),
+            ("DTS-X", Some(AudioFormat::DtsX)),
+            ("DTS 5.1", Some(AudioFormat::Dts)),
+            ("WEB-DL.DDP5.1.Atmos", Some(AudioFormat::Eac3)),
+            ("DD+ 5.1", Some(AudioFormat::Eac3)),
+            ("EAC3", Some(AudioFormat::Eac3)),
+            ("DD5.1", Some(AudioFormat::Ac3)),
+            ("AC3", Some(AudioFormat::Ac3)),
+            ("FLAC 2.0", Some(AudioFormat::Flac)),
+            ("AAC2.0", Some(AudioFormat::Aac)),
+            ("x264 AAC", Some(AudioFormat::Aac)),
+            ("Opus", Some(AudioFormat::Opus)),
+            ("MP3", Some(AudioFormat::Mp3)),
+            ("1080p WEB-DL", None),
+            ("dddd", None),
+        ];
+        for (text, want) in cases {
+            assert_eq!(p("", text).audio, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn atmos_and_channels() {
+        let a = p("4K", "Film.2160p.WEB-DL.DDP5.1.Atmos.HDR 💾 18.4 GB");
+        assert!(a.atmos);
+        assert_eq!(a.channels, Some(AudioChannels::Surround51));
+        assert_eq!(a.audio, Some(AudioFormat::Eac3));
+        assert_eq!(
+            p("", "TrueHD 7.1").channels,
+            Some(AudioChannels::Surround71)
+        );
+        assert_eq!(p("", "AAC2.0").channels, Some(AudioChannels::Stereo));
+        assert_eq!(p("", "mono 1.0").channels, Some(AudioChannels::Mono));
+        assert_eq!(p("", "1.5 GB").channels, None);
+        assert_eq!(
+            p("", "15.1 GB").channels,
+            None,
+            "not inside a longer number"
+        );
+        assert_eq!(p("", "v2.0.1").channels, None);
+        assert!(!p("", "Atmosphere").atmos);
+        assert!(!p("", "1080p").atmos);
     }
 }

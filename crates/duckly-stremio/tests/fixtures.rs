@@ -365,6 +365,35 @@ fn meta_tolerates_odd_types_but_needs_id_and_name() {
     assert!(matches!(missing, Err(ResponseError::MissingField(ref p)) if p == "meta.name"));
 }
 
+#[test]
+fn trailers_come_from_both_fields_as_youtube_links() {
+    let body = br#"{ "meta": { "id": "tt1", "name": "X",
+        "trailerStreams": [ { "title": "Official", "ytId": "aaaaaaaaaaa" },
+                            { "title": "Bad", "ytId": "javascript:alert(1)" } ],
+        "trailers": [ { "source": "aaaaaaaaaaa", "type": "Trailer" },
+                      { "source": "bbbbbbbbbbb" },
+                      { "source": "ccccccccccc", "type": "Clip" } ] } }"#;
+    let parsed = parse_meta(body, &pid(), &ContentType::movie()).expect("valid");
+    let trailers: Vec<(&str, Option<&str>)> = parsed
+        .value
+        .trailers
+        .iter()
+        .map(|t| (t.url.as_str(), t.title.as_deref()))
+        .collect();
+    assert_eq!(
+        trailers,
+        [
+            (
+                "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                Some("Official")
+            ),
+            ("https://www.youtube.com/watch?v=bbbbbbbbbbb", None),
+        ],
+        "no repeats, no clips, no bad ids"
+    );
+    assert_eq!(paths(&parsed.warnings), ["meta.trailerStreams[1].ytId"]);
+}
+
 // ---- streams ------------------------------------------------------------------------
 
 #[test]

@@ -72,6 +72,40 @@ pub struct MediaDetails {
     pub default_video_id: Option<String>,
     /// Which provider returned it.
     pub provider: ProviderId,
+    /// Trailers, best first (decision 051).
+    #[serde(default)]
+    pub trailers: Vec<Trailer>,
+}
+
+/// A trailer on YouTube. Only the video id comes from the addon; the URL is built here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trailer {
+    /// Label from the addon, e.g. `"Official Trailer"`.
+    pub title: Option<String>,
+    /// The YouTube video id (11 characters of `A-Z a-z 0-9 _ -`).
+    pub youtube_id: String,
+    /// `https://www.youtube.com/watch?v=<id>`: open it in the browser or a player.
+    pub url: Url,
+}
+
+impl Trailer {
+    /// A trailer for a valid YouTube id; `None` for anything else.
+    pub fn youtube(id: &str, title: Option<String>) -> Option<Self> {
+        let id = id.trim();
+        let valid = id.len() == 11
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !valid {
+            return None;
+        }
+        let url = Url::parse(&format!("https://www.youtube.com/watch?v={id}")).ok()?;
+        Some(Self {
+            title,
+            youtube_id: id.to_string(),
+            url,
+        })
+    }
 }
 
 impl MediaDetails {
@@ -93,6 +127,7 @@ impl MediaDetails {
             videos: Vec::new(),
             default_video_id: None,
             provider,
+            trailers: Vec::new(),
         }
     }
 
@@ -104,5 +139,45 @@ impl MediaDetails {
             .clone()
             .unwrap_or_else(|| self.media.id.clone());
         VideoRef::new(self.media.content_type.clone(), id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_real_youtube_ids_make_a_trailer() {
+        let t = Trailer::youtube(" aBc_-123XyZ ", Some("Trailer".to_string())).expect("valid");
+        assert_eq!(
+            t.url.as_str(),
+            "https://www.youtube.com/watch?v=aBc_-123XyZ"
+        );
+        assert_eq!(t.youtube_id, "aBc_-123XyZ");
+        for bad in [
+            "",
+            "short",
+            "aBc_-123XyZ0",
+            "abc&v=12345",
+            "../../12345",
+            "aBc 123XyZ!",
+        ] {
+            assert!(Trailer::youtube(bad, None).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn details_saved_without_trailers_still_load() {
+        let d = MediaDetails::new(
+            MediaRef::new(crate::ContentType::movie(), "tt1"),
+            "Film",
+            ProviderId::new("a"),
+        );
+        let mut json = serde_json::to_value(&d).expect("json");
+        if let Some(map) = json.as_object_mut() {
+            map.remove("trailers");
+        }
+        let back: MediaDetails = serde_json::from_value(json).expect("parses");
+        assert!(back.trailers.is_empty());
     }
 }

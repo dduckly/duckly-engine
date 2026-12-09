@@ -1,7 +1,8 @@
 //! Meta response: wire types and tolerant parsing.
 
 use duckly_model::{
-    ContentType, MediaDetails, MediaRef, Parsed, ProviderId, Timestamp, VideoEntry, Warning,
+    ContentType, MediaDetails, MediaRef, Parsed, ProviderId, Timestamp, Trailer, VideoEntry,
+    Warning,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +35,58 @@ struct RawMeta {
     cast: Option<Value>,
     videos: Option<Value>,
     behavior_hints: Option<Value>,
+    trailers: Option<Value>,
+    trailer_streams: Option<Value>,
+}
+
+/// Most trailers kept per item.
+const MAX_TRAILERS: usize = 10;
+
+/// Trailers from `trailerStreams` (`{title, ytId}`, newer) and `trailers`
+/// (`{source, type}`, older; only type `Trailer` or none). Only YouTube ids are kept;
+/// repeats are dropped.
+fn parse_trailers(
+    streams: Option<Value>,
+    old: Option<Value>,
+    warnings: &mut Vec<Warning>,
+) -> Vec<Trailer> {
+    let mut out: Vec<Trailer> = Vec::new();
+    let mut add = |id: Option<String>, title: Option<String>, path: String| {
+        let Some(id) = id else { return };
+        match Trailer::youtube(&id, title) {
+            Some(t) if !out.iter().any(|o| o.youtube_id == t.youtube_id) => {
+                if out.len() < MAX_TRAILERS {
+                    out.push(t);
+                }
+            }
+            Some(_) => {}
+            None => warnings.push(Warning::new(path, "not a YouTube video id")),
+        }
+    };
+    let list = |raw: Option<Value>| match raw {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    for (i, item) in list(streams).into_iter().enumerate() {
+        let id = item.get("ytId").and_then(Value::as_str).map(str::to_string);
+        let title = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        add(id, title, format!("meta.trailerStreams[{i}].ytId"));
+    }
+    for (i, item) in list(old).into_iter().enumerate() {
+        let kind = item.get("type").and_then(Value::as_str);
+        if kind.is_some_and(|k| !k.eq_ignore_ascii_case("trailer")) {
+            continue;
+        }
+        let id = item
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        add(id, None, format!("meta.trailers[{i}].source"));
+    }
+    out
 }
 
 #[derive(Default, Deserialize)]
@@ -180,6 +233,7 @@ pub fn parse_meta(
     details.directors = names(raw.director, "meta.director", &mut warnings);
     details.default_video_id = hints.default_video_id;
     details.videos = parse_videos(raw_videos, &mut warnings);
+    details.trailers = parse_trailers(raw.trailer_streams, raw.trailers, &mut warnings);
 
     Ok(Parsed::with_warnings(details, warnings))
 }

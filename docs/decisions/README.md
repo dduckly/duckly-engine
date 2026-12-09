@@ -51,3 +51,5 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [047: Library of saved titles](047-library.md)
 - [048: Downloads are listed from the start](048-downloads-listed-at-start.md)
 - [049: Pausing, continuing and playing downloads](049-pause-continue-play-downloads.md)
+- [050: Audio format and channels in stream attributes](050-audio-attributes.md)
+- [051: Trailers](051-trailers.md)

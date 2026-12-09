@@ -33,7 +33,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use duckly::model::{
-    ContentType, LangTag, MediaRef, Preferences, ProviderId, Resolution, ResourceKind, VideoRef,
+    AudioChannels, ContentType, LangTag, MediaRef, Preferences, ProviderId, Resolution,
+    ResourceKind, VideoRef,
 };
 use duckly::protocol::{Command, Loadable, View};
 use duckly::{EngineHandle, Options, Playback, Subscription, human_bytes};
@@ -443,6 +444,9 @@ async fn meta(h: &EngineHandle, media: MediaRef) -> Res {
                 if !d.genres.is_empty() {
                     println!("genres: {}", d.genres.join(", "));
                 }
+                for t in &d.trailers {
+                    println!("trailer: {}  {}", t.title.as_deref().unwrap_or("-"), t.url);
+                }
                 for v in d.videos.iter().take(30) {
                     let se = match (v.season, v.episode) {
                         (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
@@ -496,6 +500,29 @@ async fn streams(h: &EngineHandle, video: VideoRef) -> Res {
                 .map(|x| format!("{} {:+}", x.label, x.points))
                 .collect();
             println!("          {}", reasons.join(", "));
+            let a = &r.stream.attrs;
+            let mut audio: Vec<String> = Vec::new();
+            if let Some(format) = a.audio {
+                audio.push(format!("{format:?}"));
+            }
+            if a.atmos {
+                audio.push("Atmos".to_string());
+            }
+            if let Some(ch) = a.channels {
+                audio.push(
+                    match ch {
+                        AudioChannels::Surround71 => "7.1",
+                        AudioChannels::Surround51 => "5.1",
+                        AudioChannels::Stereo => "2.0",
+                        AudioChannels::Mono => "1.0",
+                        _ => "other",
+                    }
+                    .to_string(),
+                );
+            }
+            if !audio.is_empty() {
+                println!("          audio: {}", audio.join(" "));
+            }
         }
         if !v.unsupported.is_empty() {
             println!(

@@ -131,6 +131,48 @@ pub enum SourceKind {
     Cam,
 }
 
+/// Audio format (decision 050).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AudioFormat {
+    /// Dolby TrueHD.
+    TrueHd,
+    /// DTS:X.
+    DtsX,
+    /// DTS-HD Master Audio.
+    DtsHdMa,
+    /// DTS.
+    Dts,
+    /// Dolby Digital Plus (E-AC-3, DD+, DDP).
+    Eac3,
+    /// Dolby Digital (AC-3, DD).
+    Ac3,
+    /// FLAC.
+    Flac,
+    /// AAC.
+    Aac,
+    /// Opus.
+    Opus,
+    /// MP3.
+    Mp3,
+}
+
+/// Audio channel layout (decision 050).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AudioChannels {
+    /// 1.0.
+    Mono,
+    /// 2.0.
+    Stereo,
+    /// 5.1.
+    Surround51,
+    /// 7.1.
+    Surround71,
+}
+
 /// Facts guessed from a stream's name and title. Heuristic: may be wrong or missing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StreamAttrs {
@@ -149,6 +191,15 @@ pub struct StreamAttrs {
     /// Peers sharing the whole file (torrents), if the provider said so.
     #[serde(default)]
     pub seeders: Option<u32>,
+    /// Audio format, the best one named.
+    #[serde(default)]
+    pub audio: Option<AudioFormat>,
+    /// Dolby Atmos (on top of TrueHD or DD+).
+    #[serde(default)]
+    pub atmos: bool,
+    /// Audio channels, the most named.
+    #[serde(default)]
+    pub channels: Option<AudioChannels>,
     /// Fraction of attributes found, from 0.0 to 1.0.
     pub confidence: f32,
 }

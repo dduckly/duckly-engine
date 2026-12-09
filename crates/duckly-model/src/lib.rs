@@ -22,7 +22,7 @@ pub use descriptors::{
     Capability, CatalogDescriptor, CatalogRole, ExtraDef, ProviderDescriptor, ProviderFlags,
     ProviderKind, ResourceKind,
 };
-pub use details::{MediaDetails, VideoEntry};
+pub use details::{MediaDetails, Trailer, VideoEntry};
 pub use downloads::{DownloadActivity, DownloadInfo};
 pub use failure::{FailureKind, NetErrorKind, Phase, PolicyViolation, Unsupported};
 pub use ids::{ProviderId, QueryId, RequestId, StreamId};
@@ -32,7 +32,8 @@ pub use preferences::{MAX_LANGS, Preferences};
 pub use redact::Redacted;
 pub use routing::{Eligibility, NotEligibleReason, eligible};
 pub use streams::{
-    Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate, StreamHints, StreamSource,
+    AudioChannels, AudioFormat, Codec, Hdr, Resolution, SourceKind, StreamAttrs, StreamCandidate,
+    StreamHints, StreamSource,
 };
 pub use subtitles::{LangTag, SubOrigin, SubtitleCandidate, SubtitleHints};
 pub use time::Timestamp;
