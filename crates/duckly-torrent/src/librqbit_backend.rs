@@ -535,10 +535,17 @@ impl TorrentBackend for LibrqbitBackend {
             .stream(file.index)
             .await
             .map_err(|e| err("cannot stream the file", e))?;
+        // The player's stream starts at 0, so the head comes first anyway; the tail is
+        // fetched next to it (decision 052).
+        let prefetch = (!handle.stats().finished)
+            .then(|| tail_start(file.len))
+            .flatten()
+            .map(|from| prefetch_tail(handle.clone(), file.index, from));
         Ok(Arc::new(TorrentFileSource {
             len: file.len,
             name: file.path.clone(),
             stream: Mutex::new(Box::new(stream)),
+            prefetch,
             open: {
                 let guard = StreamGuard::open(&inner.uses, info_hash);
                 // The sweeper switches back to the seeding limit once nobody watches.
@@ -564,6 +571,47 @@ struct TorrentFileSource {
     stream: Mutex<Box<dyn ReadSeek>>,
     /// Marks the torrent as in use while the player can still read.
     open: StreamGuard,
+    /// Fetches the end of the file; stopped when the player is done.
+    prefetch: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for TorrentFileSource {
+    fn drop(&mut self) {
+        if let Some(task) = &self.prefetch {
+            task.abort();
+        }
+    }
+}
+
+/// How much of the end of a file is fetched early: players read it right after the
+/// start (MP4 keeps its index there, MKV its seek table).
+const TAIL: u64 = 8 * 1024 * 1024;
+
+/// How long the tail fetch may wait for peers.
+const TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Where the tail fetch starts; `None` when the file is small enough that the head
+/// stream covers it (librqbit fetches 32 MiB ahead of every stream).
+fn tail_start(len: u64) -> Option<u64> {
+    const HEAD_WINDOW: u64 = 32 * 1024 * 1024;
+    (len > HEAD_WINDOW).then(|| len.saturating_sub(TAIL))
+}
+
+/// A second stream placed at `from`: librqbit fetches the pieces ahead of every
+/// stream's position first, and reading to the end waits until they are there.
+fn prefetch_tail(handle: Arc<ManagedTorrent>, file: usize, from: u64) -> tokio::task::AbortHandle {
+    tokio::spawn(async move {
+        let fetch = async {
+            let mut stream = handle.stream(file).await.ok()?;
+            stream.seek(SeekFrom::Start(from)).await.ok()?;
+            let mut buf = vec![0u8; 256 * 1024];
+            while stream.read(&mut buf).await.ok()? > 0 {}
+            Some(())
+        };
+        // Failing or slow is fine: the player then fetches the tail itself.
+        let _ = tokio::time::timeout(TAIL_TIMEOUT, fetch).await;
+    })
+    .abort_handle()
 }
 
 #[async_trait]
@@ -662,6 +710,15 @@ impl LibrqbitBackend {
 impl Downloads for LibrqbitBackend {
     fn folder(&self) -> Option<PathBuf> {
         Some(self.inner.cfg.download_dir.clone())
+    }
+
+    /// librqbit writes which pieces it has from a task of its own. Stopping the session
+    /// while the runtime runs lets those writes finish; dropping it at exit does not
+    /// ("flusher task is dead"), and the next start checks the files again.
+    async fn shutdown(&self) {
+        if let Some(session) = self.inner.session.get() {
+            session.stop().await;
+        }
     }
 
     async fn list(&self) -> Vec<DownloadInfo> {
@@ -796,6 +853,14 @@ impl Downloads for LibrqbitBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_files_past_the_head_window_get_a_tail_fetch() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(tail_start(10 * MIB), None, "the head stream covers it");
+        assert_eq!(tail_start(32 * MIB), None);
+        assert_eq!(tail_start(2048 * MIB), Some(2040 * MIB));
+    }
 
     #[test]
     fn only_a_session_with_torrents_starts_librqbit() {

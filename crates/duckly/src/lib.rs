@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 pub use duckly_core::Config;
 pub use duckly_engine::{
-    BuildError, CacheConfig, Engine, EngineBuilder, EngineClosed, EngineHandle, ImageConfig,
-    Playback, Subscription, human_bytes,
+    BuildError, CacheConfig, DownloadsFeed, Engine, EngineBuilder, EngineClosed, EngineHandle,
+    ImageConfig, Playback, Subscription, human_bytes,
 };
 pub use duckly_gateway::GatewayConfig;
 pub use duckly_model as model;

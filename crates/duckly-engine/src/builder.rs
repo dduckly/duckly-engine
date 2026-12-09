@@ -60,11 +60,14 @@ impl Engine {
         self.handle.clone()
     }
 
-    /// Stops the engine: running requests are aborted, queued writes are flushed.
+    /// Stops the engine: running requests are aborted, queued writes are flushed, and
+    /// downloads save their progress (call it before the runtime ends).
     pub async fn shutdown(self) {
+        let downloads = self.handle.downloads.clone();
         self.handle.shutdown();
         drop(self.handle);
         let _ = self.task.await;
+        downloads.shutdown().await;
     }
 }
 

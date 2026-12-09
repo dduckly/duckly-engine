@@ -289,6 +289,12 @@ impl EngineHandle {
         self.images.fetch(url).await
     }
 
+    /// The downloads list as a feed: a value at once, then one each time something
+    /// changes (progress, speed, peers, pause). Drop it to stop (decision 052).
+    pub fn watch_downloads(&self) -> crate::DownloadsFeed {
+        crate::DownloadsFeed::start(self.downloads.clone(), crate::downloads_feed::FEED_EVERY)
+    }
+
     /// The folder downloaded files are in; `None` without a downloads backend.
     pub fn download_folder(&self) -> Option<std::path::PathBuf> {
         self.downloads.folder()

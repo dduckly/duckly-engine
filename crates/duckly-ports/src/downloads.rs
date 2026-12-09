@@ -60,6 +60,10 @@ pub trait Downloads: Send + Sync {
     fn folder(&self) -> Option<std::path::PathBuf> {
         None
     }
+
+    /// Called once when the engine stops, while the runtime still runs: save what is
+    /// downloaded and stop the downloads (decision 052).
+    async fn shutdown(&self) {}
 }
 
 /// Null Object: a build without downloads.

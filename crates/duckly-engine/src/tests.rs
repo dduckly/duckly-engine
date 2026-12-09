@@ -749,6 +749,13 @@ impl duckly_ports::Downloads for FakeDownloads {
         Some(std::path::PathBuf::from("/data/torrents"))
     }
 
+    async fn shutdown(&self) {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push("shutdown".to_string());
+    }
+
     async fn list(&self) -> Vec<duckly_model::DownloadInfo> {
         let film = duckly_model::DownloadInfo {
             id: "abc".to_string(),
@@ -1102,4 +1109,13 @@ async fn a_download_plays_again_through_the_gateway_and_counts_for_continue_watc
         ["g1"],
         "Stopped closes it"
     );
+}
+
+#[tokio::test]
+async fn shutting_down_lets_downloads_save_their_state() {
+    let fake = Arc::new(FakeDownloads::default());
+    let engine = engine_with(Some(fake.clone())).await;
+    assert!(fake.calls.lock().expect("lock").is_empty());
+    engine.shutdown().await;
+    assert_eq!(*fake.calls.lock().expect("lock"), ["shutdown"]);
 }
