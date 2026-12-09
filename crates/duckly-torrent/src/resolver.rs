@@ -138,6 +138,7 @@ impl Resolver for TorrentResolver {
         let opts = StreamOptions {
             keep: ctx.keep,
             title: ctx.title.clone(),
+            video: ctx.video.clone(),
         };
         let source = self
             .backend

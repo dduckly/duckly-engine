@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use duckly_model::{DownloadActivity, DownloadInfo};
-use duckly_ports::{ByteSource, DownloadError, Downloads};
+use duckly_model::{DownloadActivity, DownloadInfo, StreamSource};
+use duckly_ports::{ByteSource, DownloadError, DownloadSource, Downloads};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
 use librqbit::{
@@ -25,6 +25,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::backend::{BackendError, Opened, StreamOptions, TorrentBackend};
 use crate::kept::{self, Kept, KeptEntry};
+use crate::known::{self, Known, KnownEntry};
 use crate::lifecycle::{CacheAction, CachePolicy, TorrentUse, UploadLimits, plan};
 use crate::select::TorrentFile;
 use crate::spec::TorrentSpec;
@@ -81,6 +82,8 @@ struct UseState {
     last_used: Instant,
     /// Where a player read last, while one is open.
     read_at: Option<u64>,
+    /// The user pressed Continue on a cached torrent: finish it before pausing it.
+    resumed: bool,
 }
 
 type Uses = Arc<std::sync::Mutex<HashMap<String, UseState>>>;
@@ -95,8 +98,8 @@ struct Inner {
     listed: std::sync::Mutex<HashMap<String, Listed>>,
     uses: Uses,
     kept: std::sync::Mutex<Kept>,
-    /// Titles of torrents played in this run (kept ones also have theirs in `kept`).
-    titles: std::sync::Mutex<HashMap<String, String>>,
+    /// What each torrent was last played as (file, video, title); `downloads.tsv`.
+    known: std::sync::Mutex<Known>,
 }
 
 impl Drop for Inner {
@@ -147,7 +150,7 @@ impl LibrqbitBackend {
                 listed: std::sync::Mutex::new(HashMap::new()),
                 uses: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 kept: std::sync::Mutex::new(kept::load(&cfg.download_dir)),
-                titles: std::sync::Mutex::new(HashMap::new()),
+                known: std::sync::Mutex::new(known::load(&cfg.download_dir)),
                 cfg,
             }),
         }
@@ -242,13 +245,49 @@ impl Inner {
             .await
     }
 
+    /// Notes which file of a torrent is played, and as what.
+    fn remember(&self, info_hash: &str, file: usize, opts: &StreamOptions) {
+        let mut known = lock(&self.known);
+        let old = known.get(info_hash).cloned();
+        let same_file = old.as_ref().is_some_and(|e| e.file == file);
+        let entry = KnownEntry {
+            file,
+            video: opts.video.clone().or_else(|| {
+                old.as_ref()
+                    .filter(|_| same_file)
+                    .and_then(|e| e.video.clone())
+            }),
+            title: opts
+                .title
+                .clone()
+                .or_else(|| old.as_ref().and_then(|e| e.title.clone())),
+        };
+        if old.as_ref() != Some(&entry) {
+            known.insert(info_hash.to_string(), entry);
+            // What was played still holds for this run when the file cannot be written.
+            let _ = known::save(&self.cfg.download_dir, &known);
+        }
+    }
+
+    /// The torrent is gone: forget what it was.
+    fn forget(&self, info_hash: &str) {
+        let mut known = lock(&self.known);
+        if known.remove(info_hash).is_some() {
+            let _ = known::save(&self.cfg.download_dir, &known);
+        }
+    }
+
     fn save_kept(&self) {
         // The choice still holds for this run when the file cannot be written.
         let _ = kept::save(&self.cfg.download_dir, &lock(&self.kept));
     }
 
     fn keep(&self, info_hash: &str, title: Option<String>) {
-        let title = title.or_else(|| lock(&self.titles).get(info_hash).cloned());
+        let title = title.or_else(|| {
+            lock(&self.known)
+                .get(info_hash)
+                .and_then(|e| e.title.clone())
+        });
         lock(&self.kept)
             .entry(info_hash.to_string())
             .and_modify(|e| {
@@ -282,13 +321,16 @@ impl Inner {
                     open: 0,
                     last_used: now,
                     read_at: None,
+                    resumed: false,
                 });
+                let stats = handle.stats();
                 TorrentUse {
                     open_streams: state.open,
                     last_used: state.last_used,
                     paused: handle.is_paused(),
-                    bytes: handle.stats().progress_bytes,
+                    bytes: stats.progress_bytes,
                     kept: kept.contains_key(&info_hash),
+                    finishing: state.resumed && !stats.finished,
                     info_hash,
                 }
             })
@@ -317,7 +359,7 @@ impl Inner {
                         let _ = session.delete(TorrentIdOrHash::from(id), true).await;
                     }
                     lock(&self.uses).remove(&hash);
-                    lock(&self.titles).remove(&hash);
+                    self.forget(&hash);
                 }
             }
         }
@@ -350,6 +392,7 @@ impl StreamGuard {
             open: 0,
             last_used: Instant::now(),
             read_at: None,
+            resumed: false,
         });
         state.open += 1;
         state.last_used = Instant::now();
@@ -440,9 +483,7 @@ impl TorrentBackend for LibrqbitBackend {
     ) -> Result<Arc<dyn ByteSource>, BackendError> {
         let inner = &self.inner;
         let session = inner.session().await?;
-        if let Some(title) = &opts.title {
-            lock(&inner.titles).insert(info_hash.to_string(), title.clone());
-        }
+        inner.remember(info_hash, file.index, opts);
         if opts.keep {
             inner.keep(info_hash, opts.title.clone());
         }
@@ -591,7 +632,7 @@ impl LibrqbitBackend {
         handle: &ManagedTorrent,
         uses: &HashMap<String, UseState>,
         kept: &Kept,
-        titles: &HashMap<String, String>,
+        known: &Known,
     ) -> DownloadInfo {
         let id = handle.info_hash().as_string();
         let stats = handle.stats();
@@ -600,7 +641,7 @@ impl LibrqbitBackend {
         DownloadInfo {
             title: entry
                 .and_then(|e| e.title.clone())
-                .or_else(|| titles.get(&id).cloned()),
+                .or_else(|| known.get(&id).and_then(|e| e.title.clone())),
             name: handle.name(),
             size: stats.total_bytes,
             downloaded: stats.progress_bytes,
@@ -611,6 +652,7 @@ impl LibrqbitBackend {
             paused,
             watching: uses.get(&id).is_some_and(|u| u.open > 0),
             activity: activity(&stats, uses.get(&id).and_then(|u| u.read_at)),
+            video: known.get(&id).and_then(|e| e.video.clone()),
             id,
         }
     }
@@ -630,10 +672,10 @@ impl Downloads for LibrqbitBackend {
             session.with_torrents(|torrents| torrents.map(|(_, h)| h.clone()).collect());
         let uses = lock(&self.inner.uses);
         let kept = lock(&self.inner.kept);
-        let titles = lock(&self.inner.titles);
+        let known = lock(&self.inner.known);
         let mut list: Vec<DownloadInfo> = handles
             .iter()
-            .map(|h| self.info(h, &uses, &kept, &titles))
+            .map(|h| self.info(h, &uses, &kept, &known))
             .collect();
         list.sort_by(|a, b| {
             b.kept
@@ -676,6 +718,65 @@ impl Downloads for LibrqbitBackend {
         }
     }
 
+    async fn set_paused(&self, id: &str, paused: bool) -> Result<(), DownloadError> {
+        let (session, handle) = self.handle(id)?;
+        let id = handle.info_hash().as_string();
+        {
+            // Kept: the choice is remembered across restarts (seeding on or off).
+            let mut kept = lock(&self.inner.kept);
+            if let Some(entry) = kept.get_mut(&id) {
+                entry.seeding = !paused;
+                drop(kept);
+                self.inner.save_kept();
+            }
+        }
+        {
+            let mut uses = lock(&self.inner.uses);
+            let state = uses.entry(id.clone()).or_insert(UseState {
+                open: 0,
+                last_used: Instant::now(),
+                read_at: None,
+                resumed: false,
+            });
+            state.resumed = !paused;
+            state.last_used = Instant::now();
+        }
+        match (paused, handle.is_paused()) {
+            (false, true) => session.unpause(&handle).await.map_err(not_found_or),
+            (true, false) => session.pause(&handle).await.map_err(not_found_or),
+            _ => Ok(()),
+        }
+    }
+
+    async fn source(&self, id: &str) -> Result<DownloadSource, DownloadError> {
+        let (_, handle) = self.handle(id)?;
+        let id = handle.info_hash().as_string();
+        let entry = lock(&self.inner.known).get(&id).cloned();
+        // Without a record, a single-file torrent can only mean its one file.
+        let file = match &entry {
+            Some(e) => e.file,
+            None => {
+                let only = handle
+                    .with_metadata(|m| (m.file_infos.len() == 1).then_some(0))
+                    .ok()
+                    .flatten();
+                only.ok_or_else(|| {
+                    DownloadError::Failed("which file to play is not known".to_string())
+                })?
+            }
+        };
+        Ok(DownloadSource {
+            source: StreamSource::Torrent {
+                info_hash: id.clone(),
+                file_idx: u32::try_from(file).ok(),
+                sources: Vec::new(),
+            },
+            video: entry.as_ref().and_then(|e| e.video.clone()),
+            title: entry.and_then(|e| e.title),
+            kept: lock(&self.inner.kept).contains_key(&id),
+        })
+    }
+
     async fn remove(&self, id: &str) -> Result<(), DownloadError> {
         let (session, handle) = self.handle(id)?;
         let id = handle.info_hash().as_string();
@@ -684,7 +785,7 @@ impl Downloads for LibrqbitBackend {
             .await
             .map_err(not_found_or)?;
         lock(&self.inner.uses).remove(&id);
-        lock(&self.inner.titles).remove(&id);
+        self.inner.forget(&id);
         if lock(&self.inner.kept).remove(&id).is_some() {
             self.inner.save_kept();
         }

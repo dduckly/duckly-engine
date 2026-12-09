@@ -554,6 +554,9 @@ impl duckly_ports::Resolver for BytesResolver {
     fn can_resolve(&self, _src: &duckly_model::StreamSource) -> bool {
         true
     }
+    fn source_kinds(&self) -> &'static [&'static str] {
+        &["torrent"]
+    }
     async fn resolve(
         &self,
         _src: &duckly_model::StreamSource,
@@ -764,6 +767,7 @@ impl duckly_ports::Downloads for FakeDownloads {
                 read_at: Some(4),
                 ..Default::default()
             },
+            video: None,
         };
         let other = duckly_model::DownloadInfo {
             id: "def".to_string(),
@@ -795,6 +799,33 @@ impl duckly_ports::Downloads for FakeDownloads {
             .expect("lock")
             .push(format!("remove {id}"));
         Ok(())
+    }
+
+    async fn set_paused(&self, id: &str, paused: bool) -> Result<(), duckly_ports::DownloadError> {
+        self.calls
+            .lock()
+            .expect("lock")
+            .push(format!("paused {id} {paused}"));
+        Ok(())
+    }
+
+    async fn source(
+        &self,
+        id: &str,
+    ) -> Result<duckly_ports::DownloadSource, duckly_ports::DownloadError> {
+        if id != "abc" {
+            return Err(duckly_ports::DownloadError::NotFound);
+        }
+        Ok(duckly_ports::DownloadSource {
+            source: duckly_model::StreamSource::Torrent {
+                info_hash: "abc".to_string(),
+                file_idx: Some(0),
+                sources: Vec::new(),
+            },
+            video: Some(duckly_model::VideoRef::new(ContentType::movie(), "tt7")),
+            title: Some("Film".to_string()),
+            kept: true,
+        })
     }
 }
 
@@ -1007,4 +1038,68 @@ async fn the_library_goes_through_the_handle_and_saves_carry_a_time() {
         StoreOp::LibraryAdd(item) if item.added_at.is_some_and(|t| t.0 > 0)
     )));
     assert!(ops.iter().any(|op| matches!(op, StoreOp::LibraryRemove(_))));
+}
+
+#[tokio::test]
+async fn a_download_plays_again_through_the_gateway_and_counts_for_continue_watching() {
+    let fake = Arc::new(FakeDownloads::default());
+    let gateway = Arc::new(LoopbackGateway::default());
+    let engine = Engine::builder()
+        .store(Arc::new(FakeStore {
+            snapshot: StoreSnapshot::default(),
+            ops: Mutex::new(Vec::new()),
+        }))
+        .factory(Arc::new(FakeFactory {
+            counters: Arc::new(Counters::default()),
+        }))
+        .resolver(Arc::new(BytesResolver))
+        .gateway(gateway.clone())
+        .downloads(fake.clone())
+        .build()
+        .await
+        .expect("engine starts");
+    let h = engine.handle();
+
+    let crate::Playback::Play(handle) = h.play_download("abc").await.expect("plays") else {
+        panic!("a gateway playback")
+    };
+    assert!(matches!(
+        handle.target,
+        duckly_protocol::PlayTarget::Gateway { .. }
+    ));
+    assert_eq!(handle.title, "Film");
+
+    h.report(duckly_protocol::PlayerReport::Position {
+        position_ms: 9_000,
+        duration_ms: Some(100_000),
+    })
+    .await
+    .expect("engine runs");
+    let mut watching = h.continue_watching();
+    let view = watching
+        .wait_until(|v| matches!(v, View::Continue(c) if !c.items.is_empty()))
+        .await
+        .expect("an item");
+    let View::Continue(view) = view.as_ref() else {
+        panic!("continue")
+    };
+    assert_eq!(view.items[0].video.id, "tt7");
+
+    h.report(duckly_protocol::PlayerReport::Stopped)
+        .await
+        .expect("engine runs");
+    let error = h.play_download("nope").await.expect_err("no such download");
+    assert_eq!(error.code, duckly_protocol::ErrorCode::InvalidInput);
+
+    h.set_paused("abc", true).await.expect("paused");
+    h.resume_all().await.expect("all go on");
+    let calls = fake.calls.lock().expect("lock").clone();
+    assert!(calls.contains(&"paused abc true".to_string()), "{calls:?}");
+    drop(watching);
+    engine.shutdown().await;
+    assert_eq!(
+        *gateway.closed.lock().expect("lock"),
+        ["g1"],
+        "Stopped closes it"
+    );
 }

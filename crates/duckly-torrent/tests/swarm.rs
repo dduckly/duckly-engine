@@ -211,6 +211,10 @@ impl Swarm {
         let ctx = ResolveCtx {
             keep,
             title: Some("Test Film".to_string()),
+            video: Some(duckly_model::VideoRef::new(
+                duckly_model::ContentType::movie(),
+                "tt0000001",
+            )),
             ..ResolveCtx::default()
         };
         match self
@@ -494,6 +498,20 @@ async fn cached_downloads_are_listed_after_a_restart_and_come_back_paused() {
             after[0].paused && !after[0].kept && !after[0].watching,
             "{after:?}"
         );
+        assert_eq!(
+            after[0].video.as_ref().map(|v| v.id.as_str()),
+            Some("tt0000001"),
+            "what it was played as survives the restart"
+        );
+        let source = swarm.backend.source(&after[0].id).await.expect("playable");
+        assert!(matches!(
+            source.source,
+            StreamSource::Torrent {
+                file_idx: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(source.title.as_deref(), Some("Test Film"));
 
         // Playing it again works.
         let bytes = swarm.play(false).await;
@@ -502,6 +520,55 @@ async fn cached_downloads_are_listed_after_a_restart_and_come_back_paused() {
             16,
             "a paused cached torrent plays again"
         );
+    })
+    .await
+    .expect("finished within 120 s");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_cached_file_can_go_on_without_being_kept() {
+    needs_ipv6!();
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let swarm = Swarm::new(CachePolicy::default()).await;
+        let bytes = swarm.play(false).await;
+        bytes.read_at(0, 1000).await.expect("read");
+        drop(bytes);
+        swarm.backend.sweep(later(6)).await;
+        let cached = swarm.backend.list().await.remove(0);
+        assert!(!cached.kept && cached.paused);
+
+        // Continue: it finishes, then pauses again like any cached file.
+        swarm
+            .backend
+            .set_paused(&cached.id, false)
+            .await
+            .expect("goes on");
+        assert!(!swarm.backend.list().await[0].paused);
+        swarm.backend.sweep(later(60)).await;
+        assert!(
+            !swarm.backend.list().await[0].paused,
+            "not paused while it finishes"
+        );
+        let done = swarm.wait_complete().await;
+        assert!(!done.kept, "continuing is not keeping");
+        swarm.backend.sweep(later(120)).await;
+        assert!(
+            swarm.backend.list().await[0].paused,
+            "complete: paused again"
+        );
+
+        // And the user can pause it by hand.
+        swarm
+            .backend
+            .set_paused(&cached.id, false)
+            .await
+            .expect("goes on");
+        swarm
+            .backend
+            .set_paused(&cached.id, true)
+            .await
+            .expect("paused");
+        assert!(swarm.backend.list().await[0].paused);
     })
     .await
     .expect("finished within 120 s");

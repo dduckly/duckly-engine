@@ -2,15 +2,17 @@
 
 use std::time::{Duration, Instant};
 
-use duckly_model::{Parsed, ProviderDescriptor, ProviderId, QueryId, RequestId, StreamSource, Url};
+use duckly_model::{
+    Parsed, ProviderDescriptor, ProviderId, QueryId, RequestId, StreamSource, Url, VideoRef,
+};
 use std::fmt;
 use std::sync::Arc;
 
 use duckly_ports::{
-    ByteSource, GatewayError, GatewayMeta, ProviderError, ProviderRequest, ProviderResponse,
-    Published, ResolveError, Resolved, StoreOp, StoreSnapshot, StoredProvider,
+    ByteSource, DownloadSource, GatewayError, GatewayMeta, ProviderError, ProviderRequest,
+    ProviderResponse, Published, ResolveError, Resolved, StoreOp, StoreSnapshot, StoredProvider,
 };
-use duckly_protocol::{Command, Event};
+use duckly_protocol::{ApiError, Command, Event};
 
 /// Names a timer, so the runtime can fire or cancel it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -52,6 +54,13 @@ pub enum Msg {
         req: RequestId,
         /// What the resolver produced.
         result: Result<Resolved, ResolveError>,
+    },
+    /// Answer to `Effect::OpenDownload`.
+    DownloadOpened {
+        /// Which lookup.
+        req: RequestId,
+        /// The file to stream, or why it cannot be played.
+        result: Result<DownloadSource, ApiError>,
     },
     /// Answer to `Effect::Publish`: the gateway URL, or why there is none.
     Published {
@@ -129,6 +138,16 @@ pub enum Effect {
         keep: bool,
         /// What is being played, for a downloads list.
         title: Option<String>,
+        /// The video being played, so a download can be played again as it.
+        video: Option<VideoRef>,
+    },
+    /// Look up how to play a download again; answer with `Msg::DownloadOpened`
+    /// (decision 049).
+    OpenDownload {
+        /// Id to put on the answer.
+        req: RequestId,
+        /// The download (its info hash).
+        id: String,
     },
     /// Publish bytes through the gateway so a player can open them.
     Publish {

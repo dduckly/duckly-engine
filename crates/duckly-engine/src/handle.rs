@@ -316,6 +316,45 @@ impl EngineHandle {
             .map_err(download_error)
     }
 
+    /// Stops (`true`) or goes on (`false`) downloading and sharing, keep choice unchanged.
+    /// A cached download that goes on is finished, then paused again (decision 049).
+    pub async fn set_paused(&self, id: &str, paused: bool) -> Result<(), ApiError> {
+        self.downloads
+            .set_paused(id, paused)
+            .await
+            .map_err(download_error)
+    }
+
+    /// Pauses every download.
+    pub async fn pause_all(&self) -> Result<(), ApiError> {
+        self.set_all_paused(true).await
+    }
+
+    /// Lets every download go on.
+    pub async fn resume_all(&self) -> Result<(), ApiError> {
+        self.set_all_paused(false).await
+    }
+
+    async fn set_all_paused(&self, paused: bool) -> Result<(), ApiError> {
+        for d in self.downloads().await {
+            if d.paused != paused {
+                self.set_paused(&d.id, paused).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Plays a download again through the gateway, finished or not. Its progress counts
+    /// for continue watching when the engine knows its video (decision 049).
+    pub async fn play_download(&self, id: &str) -> Result<Playback, ApiError> {
+        self.ask(Command::PlayDownload(id.to_string()), |event| match event {
+            Event::PlaybackReady { handle, .. } => Some(Ok(Playback::Play(handle.clone()))),
+            Event::PlaybackFailed { error, .. } => Some(Err(error.clone())),
+            _ => None,
+        })
+        .await
+    }
+
     /// Delete a download and its files now.
     pub async fn remove_download(&self, id: &str) -> Result<(), ApiError> {
         self.downloads.remove(id).await.map_err(download_error)
@@ -434,7 +473,7 @@ impl EngineHandle {
     }
 }
 
-fn download_error(e: DownloadError) -> ApiError {
+pub(crate) fn download_error(e: DownloadError) -> ApiError {
     let code = match e {
         DownloadError::NotFound | DownloadError::NotKept => ErrorCode::InvalidInput,
         DownloadError::Failed(_) => ErrorCode::ProviderFailed,

@@ -5,6 +5,7 @@
 
 mod backend;
 mod kept;
+mod known;
 mod librqbit_backend;
 mod lifecycle;
 mod resolver;

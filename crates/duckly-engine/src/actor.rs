@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use duckly_core::{Effect, Msg, Rankers, State, TimerId, update, view_with};
 use duckly_model::{FailureKind, Phase, ProviderId, QueryId, RequestId};
 use duckly_ports::{
-    GatewayPort, Provider, ProviderError, ProviderFactory, RequestCtx, ResolveCtx, ResolveError,
-    Resolver, StoreOp, TraceSink,
+    Downloads, GatewayPort, Provider, ProviderError, ProviderFactory, RequestCtx, ResolveCtx,
+    ResolveError, Resolver, StoreOp, TraceSink,
 };
 use duckly_protocol::{Event, Level, View};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -40,6 +40,7 @@ pub(crate) struct Actor {
     pub factory: Arc<dyn ProviderFactory>,
     pub resolvers: Vec<Arc<dyn Resolver>>,
     pub gateway: Arc<dyn GatewayPort>,
+    pub downloads: Arc<dyn Downloads>,
     pub cache: CacheConfig,
     pub trace: Arc<RingTrace>,
     pub tasks: HashMap<RequestId, AbortHandle>,
@@ -55,7 +56,10 @@ impl Actor {
     /// Applies one message, publishes changed views, runs the effects.
     pub fn step(&mut self, msg: Msg) {
         match &msg {
-            Msg::Response { req, .. } | Msg::Probed { req, .. } | Msg::Resolved { req, .. } => {
+            Msg::Response { req, .. }
+            | Msg::Probed { req, .. }
+            | Msg::Resolved { req, .. }
+            | Msg::DownloadOpened { req, .. } => {
                 self.tasks.remove(req);
             }
             Msg::Timer(id) => {
@@ -174,6 +178,7 @@ impl Actor {
                 headers,
                 keep,
                 title,
+                video,
             } => {
                 let tx = self.internal.clone();
                 let resolver = self
@@ -190,6 +195,7 @@ impl Actor {
                                     headers,
                                     keep,
                                     title,
+                                    video,
                                 },
                             )
                             .await
@@ -197,6 +203,18 @@ impl Actor {
                         None => Err(ResolveError::NoResolver(source.label().to_string())),
                     };
                     let _ = tx.send(Msg::Resolved { req, result });
+                });
+                self.tasks.insert(req, task.abort_handle());
+            }
+            Effect::OpenDownload { req, id } => {
+                let tx = self.internal.clone();
+                let downloads = self.downloads.clone();
+                let task = tokio::spawn(async move {
+                    let result = downloads
+                        .source(&id)
+                        .await
+                        .map_err(crate::handle::download_error);
+                    let _ = tx.send(Msg::DownloadOpened { req, result });
                 });
                 self.tasks.insert(req, task.abort_handle());
             }

@@ -40,6 +40,7 @@ fn route(state: &mut State, msg: Msg, now: Instant) -> Vec<Effect> {
         Msg::Timer(TimerId::Refresh) => install::refresh_all(state, now),
         Msg::Probed { req, result } => install::probed(state, req, result, now),
         Msg::Resolved { req, result } => playback::resolved(state, req, result),
+        Msg::DownloadOpened { req, result } => playback::download_opened(state, req, result),
         Msg::Published { req, result } => playback::published(state, req, result),
         Msg::Loaded(snapshot) => addons::loaded(state, snapshot, now),
     }
@@ -71,6 +72,7 @@ fn command(state: &mut State, cmd: Command, now: Instant) -> Vec<Effect> {
         Command::MarkWatched { video, watched } => playback::mark_watched(state, &video, watched),
         Command::SetPreferences(prefs) => preferences::set(state, prefs),
         Command::LibraryAdd(media) => library::add(state, media),
+        Command::PlayDownload(id) => playback::play_download(state, id),
         Command::LibraryRemove(media) => library::remove(state, &media),
         _ => Vec::new(),
     }

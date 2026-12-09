@@ -230,6 +230,7 @@ mod tests {
                 read_at: Some(300 * 1024 * 1024),
                 ..DownloadActivity::default()
             },
+            video: None,
         }
     }
 

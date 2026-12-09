@@ -9,7 +9,7 @@ mod store;
 mod transport;
 
 pub use bytes::Bytes;
-pub use downloads::{DownloadError, Downloads, NoDownloads};
+pub use downloads::{DownloadError, DownloadSource, Downloads, NoDownloads};
 pub use errors::{ProviderError, TransportError};
 pub use factory::{ProviderFactory, TraceEvent, TraceSink};
 pub use playback::{

@@ -17,6 +17,8 @@ pub struct ResolveCtx {
     pub keep: bool,
     /// What is being played (e.g. "The Matrix"), for a downloads list.
     pub title: Option<String>,
+    /// The video being played, so a download can be played again as it (decision 049).
+    pub video: Option<duckly_model::VideoRef>,
 }
 
 /// What a resolver produced.

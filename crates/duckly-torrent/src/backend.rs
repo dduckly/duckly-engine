@@ -30,6 +30,8 @@ pub struct StreamOptions {
     pub keep: bool,
     /// What the user plays, for the downloads list.
     pub title: Option<String>,
+    /// The video being played, to play the download again as it (decision 049).
+    pub video: Option<duckly_model::VideoRef>,
 }
 
 /// What the resolver needs from a BitTorrent client.

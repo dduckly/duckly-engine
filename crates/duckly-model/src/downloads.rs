@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::VideoRef;
+
 /// One downloaded (or downloading) item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadInfo {
@@ -31,6 +33,9 @@ pub struct DownloadInfo {
     /// What is happening right now (for `explain` and a status line).
     #[serde(default)]
     pub activity: DownloadActivity,
+    /// The video it was last played as; `None` for downloads from before decision 049.
+    #[serde(default)]
+    pub video: Option<VideoRef>,
 }
 
 /// Live state of a download: peers, speeds and where the player reads.

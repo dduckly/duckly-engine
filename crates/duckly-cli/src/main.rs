@@ -18,6 +18,9 @@
 //!   downloads
 //!   downloads keep|seed <id> on|off
 //!   downloads remove <id>
+//!   downloads pause|continue <id>
+//!   downloads pause-all|continue-all
+//!   downloads play <id>
 //!   search <text...>
 //!   meta <movie|series> <id>
 //!   streams <movie|series> <video-id>
@@ -58,6 +61,9 @@ const USAGE: &str = "usage: duckly-cli [--data DIR | --memory] <command>
   downloads                          downloaded (torrent) files, kept and cached
   downloads keep <id> on|off         keep after watching, or return to the cache
   downloads seed <id> on|off         share a kept file with other peers
+  downloads pause|continue <id>      stop or go on, without keeping it
+  downloads pause-all|continue-all   the same for every download
+  downloads play <id>                play it again, finished or not
   downloads remove <id>              delete a download and its files
   search <text...>                   search every addon
   meta <movie|series> <id>           details, e.g. `meta movie tt0000001`
@@ -503,23 +509,9 @@ async fn streams(h: &EngineHandle, video: VideoRef) -> Res {
     Ok(())
 }
 
-async fn play(h: &EngineHandle, video: VideoRef, n: usize, keep: bool) -> Res {
-    let Some((sub, view)) = ranked_streams(h, video.clone()).await else {
-        return Ok(());
-    };
-    let View::Streams(v) = view.as_ref() else {
-        return Ok(());
-    };
-    let Some(choice) = v.items.get(n.saturating_sub(1)) else {
-        return Err(format!("there is no stream {n} ({} playable)", v.items.len()).into());
-    };
-    if keep && !choice.can_keep {
-        println!("note: this stream is not downloaded, so --keep does nothing");
-    }
-    match h
-        .prepare_playback_with(choice.stream.id.clone(), video, keep)
-        .await?
-    {
+/// Prints where to open a playback; serves gateway playbacks until Enter.
+async fn show_playback(h: &EngineHandle, playback: Playback) -> Res {
+    match playback {
         Playback::Play(handle) => {
             println!("{}", handle.title);
             if let Some(at) = handle.start_at {
@@ -551,12 +543,33 @@ async fn play(h: &EngineHandle, video: VideoRef, n: usize, keep: bool) -> Res {
                             _ => break,
                         }
                     }
+                    h.report(duckly::protocol::PlayerReport::Stopped).await?;
                 }
                 _ => println!("this build cannot open that playback target"),
             }
         }
         Playback::External(url) => println!("open in the browser: {url}"),
     }
+    Ok(())
+}
+
+async fn play(h: &EngineHandle, video: VideoRef, n: usize, keep: bool) -> Res {
+    let Some((sub, view)) = ranked_streams(h, video.clone()).await else {
+        return Ok(());
+    };
+    let View::Streams(v) = view.as_ref() else {
+        return Ok(());
+    };
+    let Some(choice) = v.items.get(n.saturating_sub(1)) else {
+        return Err(format!("there is no stream {n} ({} playable)", v.items.len()).into());
+    };
+    if keep && !choice.can_keep {
+        println!("note: this stream is not downloaded, so --keep does nothing");
+    }
+    let playback = h
+        .prepare_playback_with(choice.stream.id.clone(), video, keep)
+        .await?;
+    show_playback(h, playback).await?;
     drop(sub);
     Ok(())
 }
@@ -680,6 +693,15 @@ async fn run() -> Res {
             h.set_seeding(id, *on == "on").await.map_err(Into::into)
         }
         ["downloads", "remove", id] => h.remove_download(id).await.map_err(Into::into),
+        ["downloads", op @ ("pause" | "continue"), id] => {
+            h.set_paused(id, *op == "pause").await.map_err(Into::into)
+        }
+        ["downloads", "pause-all"] => h.pause_all().await.map_err(Into::into),
+        ["downloads", "continue-all"] => h.resume_all().await.map_err(Into::into),
+        ["downloads", "play", id] => {
+            let playback = h.play_download(id).await?;
+            show_playback(&h, playback).await
+        }
         ["addon", "list"] => addon_list(&h).await,
         ["addon", "remove", id] => h
             .dispatch(Command::RemoveAddon(ProviderId::new(*id)))

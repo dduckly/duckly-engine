@@ -2,9 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use duckly_model::{RequestId, StreamId, StreamSource, SubtitleCandidate, Unsupported, VideoRef};
+use duckly_model::{
+    ContentType, ProviderId, RequestId, StreamAttrs, StreamCandidate, StreamHints, StreamId,
+    StreamSource, SubtitleCandidate, Unsupported, VideoRef,
+};
 use duckly_ports::{
-    GatewayError, GatewayMeta, Progress, Published, ResolveError, Resolved, StoreOp, StreamMemory,
+    DownloadSource, GatewayError, GatewayMeta, Progress, Published, ResolveError, Resolved,
+    StoreOp, StreamMemory,
 };
 use duckly_protocol::{ApiError, ErrorCode, Event, Level, PlayHandle, PlayTarget, PlayerReport};
 
@@ -107,6 +111,7 @@ pub(crate) fn prepare(
                 // Only downloads can be kept.
                 keep: keep && matches!(source, StreamSource::Torrent { .. }),
                 title: Some(title.clone()),
+                video: Some(video.clone()),
             };
             state.resolves.insert(
                 req,
@@ -114,6 +119,7 @@ pub(crate) fn prepare(
                     video,
                     stream: candidate,
                     title,
+                    record: true,
                 },
             );
             vec![effect]
@@ -229,39 +235,106 @@ fn ready(
         start_at,
         title: pending.title,
     };
-    let memory = StreamMemory {
-        video: pending.video.clone(),
-        stream: pending.stream.id.clone(),
-        provider: pending.stream.provider.clone(),
-        binge_group: pending.stream.hints.binge_group.clone(),
-    };
-    state.memory.push(memory.clone());
-    // Continue watching learns what this video belongs to while the details are open.
-    let mut progress = state
-        .progress
-        .get(&pending.video)
-        .cloned()
-        .unwrap_or_else(|| Progress::new(pending.video.clone()));
-    watching::fill_from_details(state, &mut progress);
-    state
-        .progress
-        .insert(pending.video.clone(), progress.clone());
-    watching::bump(state, &pending.video);
+    let mut effects = vec![Effect::Emit(Event::PlaybackReady {
+        request: req,
+        handle,
+    })];
+    if pending.record {
+        let memory = StreamMemory {
+            video: pending.video.clone(),
+            stream: pending.stream.id.clone(),
+            provider: pending.stream.provider.clone(),
+            binge_group: pending.stream.hints.binge_group.clone(),
+        };
+        state.memory.push(memory.clone());
+        // Continue watching learns what this video belongs to while the details are open.
+        let mut progress = state
+            .progress
+            .get(&pending.video)
+            .cloned()
+            .unwrap_or_else(|| Progress::new(pending.video.clone()));
+        watching::fill_from_details(state, &mut progress);
+        state
+            .progress
+            .insert(pending.video.clone(), progress.clone());
+        watching::bump(state, &pending.video);
+        effects.push(Effect::Persist(StoreOp::RememberStream(memory)));
+        effects.push(Effect::Persist(StoreOp::UpsertProgress(progress)));
+    }
     state.playing = Some(Playing {
         video: pending.video,
         last_saved: None,
         gateway,
+        record: pending.record,
     });
-    let mut effects = vec![
-        Effect::Emit(Event::PlaybackReady {
-            request: req,
-            handle,
-        }),
-        Effect::Persist(StoreOp::RememberStream(memory)),
-        Effect::Persist(StoreOp::UpsertProgress(progress)),
-    ];
     effects.extend(replaced);
     effects
+}
+
+/// Plays a download again (decision 049). The engine looks up its file first.
+pub(crate) fn play_download(state: &mut State, id: String) -> Vec<Effect> {
+    let req = state.alloc_req();
+    state.opening.insert(req);
+    vec![Effect::OpenDownload { req, id }]
+}
+
+/// The engine found (or not) the file of a download: resolve it like a stream.
+pub(crate) fn download_opened(
+    state: &mut State,
+    req: RequestId,
+    result: Result<DownloadSource, ApiError>,
+) -> Vec<Effect> {
+    if !state.opening.remove(&req) {
+        return Vec::new();
+    }
+    let found = match result {
+        Ok(found) => found,
+        Err(error) => return vec![failed(req, error)],
+    };
+    if let Some(reason) = unsupported_of(&found.source, &state.cfg.resolvable) {
+        return vec![failed(req, ApiError::unsupported(reason))];
+    }
+    let id = match &found.source {
+        StreamSource::Torrent { info_hash, .. } => info_hash.to_ascii_lowercase(),
+        other => other.label().to_string(),
+    };
+    // Without its video, it plays without progress (downloads from before 049).
+    let record = found.video.is_some();
+    let video = found
+        .video
+        .clone()
+        .unwrap_or_else(|| VideoRef::new(ContentType::new("download"), id.clone()));
+    let title = found
+        .title
+        .clone()
+        .unwrap_or_else(|| title_for(state, &video));
+    let stream = StreamCandidate {
+        id: StreamId::new(format!("download:{id}")),
+        provider: ProviderId::new("downloads"),
+        source: found.source.clone(),
+        raw_name: Some(title.clone()),
+        raw_title: None,
+        attrs: StreamAttrs::default(),
+        hints: StreamHints::default(),
+        embedded_subtitles: Vec::new(),
+    };
+    state.resolves.insert(
+        req,
+        PendingPlay {
+            video,
+            stream,
+            title: title.clone(),
+            record,
+        },
+    );
+    vec![Effect::Resolve {
+        req,
+        source: found.source,
+        headers: Vec::new(),
+        keep: found.kept,
+        title: Some(title),
+        video: found.video,
+    }]
 }
 
 fn save(state: &mut State, video: &VideoRef, now: Instant) -> Vec<Effect> {
@@ -300,6 +373,23 @@ pub(crate) fn report(state: &mut State, report: PlayerReport, now: Instant) -> V
         return Vec::new();
     };
     let video = playing.video;
+    if !playing.record {
+        // A download played without its video: only the end matters.
+        return match report {
+            PlayerReport::Ended | PlayerReport::Stopped => {
+                stop_playing(state).into_iter().collect()
+            }
+            PlayerReport::Error(message) => {
+                let mut effects = vec![Effect::Emit(Event::Notice {
+                    level: Level::Warning,
+                    message: format!("player error: {message}"),
+                })];
+                effects.extend(stop_playing(state));
+                effects
+            }
+            _ => Vec::new(),
+        };
+    }
     match report {
         PlayerReport::Position {
             position_ms,

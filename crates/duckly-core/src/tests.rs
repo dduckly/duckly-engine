@@ -1934,3 +1934,87 @@ fn the_saved_library_is_there_at_start() {
         ]
     );
 }
+
+// ---- playing downloads ------------------------------------------------------------
+
+#[test]
+fn a_download_without_its_video_plays_but_records_nothing() {
+    let mut h = Harness::new();
+    let fx = h.send(Command::PlayDownload("h1".to_string()));
+    let Some(Effect::OpenDownload { req, id }) = fx.first().cloned() else {
+        panic!("look it up: {fx:?}")
+    };
+    assert_eq!(id, "h1");
+    let fx = h.msg(Msg::DownloadOpened {
+        req,
+        result: Ok(duckly_ports::DownloadSource {
+            source: StreamSource::Url {
+                url: url("https://v.example.invalid/f.mkv"),
+            },
+            video: None,
+            title: Some("Old film".to_string()),
+            kept: true,
+        }),
+    });
+    let Some(Effect::Resolve {
+        keep, title, video, ..
+    }) = fx.first()
+    else {
+        panic!("resolve: {fx:?}")
+    };
+    assert!(*keep && video.is_none());
+    assert_eq!(title.as_deref(), Some("Old film"));
+    let fx = h.msg(Msg::Resolved {
+        req,
+        result: Ok(Resolved::Bytes(std::sync::Arc::new(EmptyBytes))),
+    });
+    assert!(matches!(fx.first(), Some(Effect::Publish { .. })));
+    let local = url("http://127.0.0.1:11470/s/x/f.mkv");
+    let fx = h.msg(Msg::Published {
+        req,
+        result: Ok(published(&local, "g9")),
+    });
+    assert!(
+        matches!(fx.as_slice(), [Effect::Emit(Event::PlaybackReady { .. })]),
+        "no stream memory, no progress: {fx:?}"
+    );
+    let fx = h.send(Command::PlayerReport(PlayerReport::Position {
+        position_ms: 5_000,
+        duration_ms: Some(10_000),
+    }));
+    assert!(fx.is_empty());
+    let fx = h.send(Command::PlayerReport(PlayerReport::Stopped));
+    assert_eq!(fx, vec![Effect::Unpublish("g9".to_string())]);
+    assert!(h.state.progress.is_empty());
+}
+
+#[test]
+fn a_download_that_is_gone_fails_the_playback() {
+    let mut h = Harness::new();
+    let fx = h.send(Command::PlayDownload("gone".to_string()));
+    let Some(Effect::OpenDownload { req, .. }) = fx.first().cloned() else {
+        panic!("look it up")
+    };
+    let fx = h.msg(Msg::DownloadOpened {
+        req,
+        result: Err(duckly_protocol::ApiError::new(
+            duckly_protocol::ErrorCode::InvalidInput,
+            "no such download",
+        )),
+    });
+    assert!(matches!(
+        fx.as_slice(),
+        [Effect::Emit(Event::PlaybackFailed { .. })]
+    ));
+    assert!(
+        h.msg(Msg::DownloadOpened {
+            req,
+            result: Err(duckly_protocol::ApiError::new(
+                duckly_protocol::ErrorCode::InvalidInput,
+                "late"
+            )),
+        })
+        .is_empty(),
+        "a second answer is ignored"
+    );
+}

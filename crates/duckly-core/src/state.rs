@@ -228,6 +228,9 @@ pub struct PendingPlay {
     pub stream: StreamCandidate,
     /// Title to show.
     pub title: String,
+    /// Remember the stream and save progress (false for a download whose video is not
+    /// known).
+    pub record: bool,
 }
 
 /// What is playing now.
@@ -239,6 +242,8 @@ pub struct Playing {
     pub last_saved: Option<Instant>,
     /// Gateway session serving this playback, closed when it ends.
     pub gateway: Option<String>,
+    /// Save progress for it.
+    pub record: bool,
 }
 
 /// The whole state of the core.
@@ -268,6 +273,8 @@ pub struct State {
     pub previews: BTreeMap<u64, PendingInstall>,
     /// Playbacks waiting for `Msg::Resolved`.
     pub resolves: HashMap<RequestId, PendingPlay>,
+    /// Download playbacks waiting for `Msg::DownloadOpened`.
+    pub opening: BTreeSet<RequestId>,
     /// What is playing now.
     pub playing: Option<Playing>,
     /// Watch progress per video.

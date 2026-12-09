@@ -206,6 +206,7 @@ impl EngineBuilder {
             factory,
             resolvers: self.resolvers,
             gateway: self.gateway,
+            downloads: self.downloads.clone(),
             cache: self.cache,
             trace: trace.clone(),
             tasks: HashMap::new(),

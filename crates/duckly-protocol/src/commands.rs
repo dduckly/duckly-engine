@@ -159,6 +159,9 @@ pub enum Command {
     LibraryAdd(MediaRef),
     /// Take a title out of the library.
     LibraryRemove(MediaRef),
+    /// Play a download again through the gateway, finished or not (decision 049).
+    /// Answered like `PreparePlayback`. The id is `DownloadInfo::id`.
+    PlayDownload(String),
 }
 
 #[cfg(test)]

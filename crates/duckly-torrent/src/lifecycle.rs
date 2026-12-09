@@ -66,6 +66,9 @@ pub struct TorrentUse {
     pub bytes: u64,
     /// The user keeps it: never paused or deleted here (it keeps seeding).
     pub kept: bool,
+    /// The user asked it to go on and it is not complete yet: not paused or deleted
+    /// here until it is (decision 049).
+    pub finishing: bool,
 }
 
 /// What to do with a torrent.
@@ -82,7 +85,10 @@ pub enum CacheAction {
 /// Torrents being streamed, still in their grace period, or kept are never touched.
 pub fn plan(uses: &[TorrentUse], now: Instant, policy: &CachePolicy) -> Vec<CacheAction> {
     let idle = |u: &TorrentUse| {
-        !u.kept && u.open_streams == 0 && now.saturating_duration_since(u.last_used) >= policy.grace
+        !u.kept
+            && !u.finishing
+            && u.open_streams == 0
+            && now.saturating_duration_since(u.last_used) >= policy.grace
     };
     let mut actions: Vec<CacheAction> = uses
         .iter()
@@ -129,6 +135,7 @@ mod tests {
             paused: false,
             bytes: 100,
             kept: false,
+            finishing: false,
         }
     }
 
@@ -257,5 +264,24 @@ mod tests {
         };
         assert_eq!(tiny.now(true), NonZeroU32::new(MIN_UPLOAD_LIMIT));
         assert_eq!(tiny.now(false), None);
+    }
+
+    #[test]
+    fn a_cached_torrent_the_user_continued_is_finished_first() {
+        let now = Instant::now() + 60 * MIN;
+        let uses = [
+            TorrentUse {
+                finishing: true,
+                bytes: 500,
+                ..torrent("continued", 30 * MIN, now)
+            },
+            torrent("idle", 30 * MIN, now),
+        ];
+        let actions = plan(&uses, now, &policy(100));
+        assert_eq!(
+            actions,
+            [CacheAction::Delete("idle".to_string())],
+            "neither paused nor deleted while it finishes, even over the cap"
+        );
     }
 }
