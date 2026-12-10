@@ -17,8 +17,8 @@ use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::Id20;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListenerOptions,
-    ManagedTorrent, Session, SessionOptions, SessionPersistenceConfig, TorrentStats,
-    TorrentStatsState, ValidatedTorrentMetaV1Info,
+    ManagedTorrent, ManagedTorrentState, Session, SessionOptions, SessionPersistenceConfig,
+    TorrentStats, TorrentStatsState, ValidatedTorrentMetaV1Info,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 use tokio::sync::{Mutex, OnceCell};
@@ -191,9 +191,9 @@ impl LibrqbitBackend {
             let watched = lock(&self.inner.uses)
                 .get(&hash)
                 .is_some_and(|u| u.open > 0);
-            if !kept && !watched && !handle.is_paused() {
+            if !kept && !watched {
                 // A failed pause is caught by the sweeper after the grace period.
-                let _ = session.pause(&handle).await;
+                let _ = pause_when_checked(session, &handle).await;
             }
         }
         Ok(())
@@ -327,7 +327,7 @@ impl Inner {
                 TorrentUse {
                     open_streams: state.open,
                     last_used: state.last_used,
-                    paused: handle.is_paused(),
+                    paused: stopped(handle),
                     bytes: stats.progress_bytes,
                     kept: kept.contains_key(&info_hash),
                     finishing: state.resumed && !stats.finished,
@@ -350,8 +350,10 @@ impl Inner {
             match action {
                 CacheAction::Pause(hash) => {
                     if let Some(handle) = managed(session, &hash) {
-                        // A failed pause is retried on the next sweep.
-                        let _ = session.pause(&handle).await;
+                        // Still checking its files, or failed: tried again on the next sweep.
+                        if handle.live().is_some() {
+                            let _ = session.pause(&handle).await;
+                        }
                     }
                 }
                 CacheAction::Delete(hash) => {
@@ -500,12 +502,9 @@ impl TorrentBackend for LibrqbitBackend {
                         .await
                         .map_err(|e| err("cannot select the file", e))?;
                 }
-                if handle.is_paused() {
-                    session
-                        .unpause(&handle)
-                        .await
-                        .map_err(|e| err("cannot resume the torrent", e))?;
-                }
+                run(session, &handle)
+                    .await
+                    .map_err(|e| err("cannot resume the torrent", e))?;
                 handle
             }
             None => {
@@ -639,6 +638,46 @@ impl ByteSource for TorrentFileSource {
     }
 }
 
+/// Whether a torrent is stopped (paused, or failed). librqbit's own `is_paused` flag can
+/// say paused while the torrent runs: a pause asked for while it checks its files is lost
+/// when the check passes (librqbit 9.1). The state says what really happens.
+fn stopped(handle: &ManagedTorrent) -> bool {
+    handle.with_state(|s| {
+        matches!(
+            s,
+            ManagedTorrentState::Paused(_) | ManagedTorrentState::Error(_)
+        )
+    })
+}
+
+/// Starts a stopped torrent; a running one, or one still checking its files, is left
+/// alone.
+async fn run(session: &Arc<Session>, handle: &Arc<ManagedTorrent>) -> Result<(), String> {
+    if stopped(handle) {
+        session
+            .unpause(handle)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
+/// How long a pause waits for a torrent to finish checking its files.
+const CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Pauses a torrent. One still checking its files is paused once the check is done,
+/// so the pause is not lost.
+async fn pause_when_checked(
+    session: &Arc<Session>,
+    handle: &Arc<ManagedTorrent>,
+) -> Result<(), String> {
+    let _ = tokio::time::timeout(CHECK_WAIT, handle.wait_until_initialized()).await;
+    if handle.live().is_some() {
+        session.pause(handle).await.map_err(|e| format!("{e:#}"))?;
+    }
+    Ok(())
+}
+
 /// Where librqbit keeps its session (torrents and their progress).
 fn session_file(download_dir: &std::path::Path) -> PathBuf {
     download_dir.join(".session").join("session.json")
@@ -684,7 +723,7 @@ impl LibrqbitBackend {
     ) -> DownloadInfo {
         let id = handle.info_hash().as_string();
         let stats = handle.stats();
-        let paused = handle.is_paused();
+        let paused = stopped(handle);
         let entry = kept.get(&id);
         DownloadInfo {
             title: entry
@@ -748,10 +787,8 @@ impl Downloads for LibrqbitBackend {
         let id = handle.info_hash().as_string();
         if keep {
             self.inner.keep(&id, None);
-            if handle.is_paused() {
-                // Finish the download in the background, then seed.
-                session.unpause(&handle).await.map_err(not_found_or)?;
-            }
+            // Finish the download in the background, then seed.
+            run(session, &handle).await.map_err(not_found_or)?;
         } else {
             lock(&self.inner.kept).remove(&id);
             self.inner.save_kept();
@@ -768,10 +805,12 @@ impl Downloads for LibrqbitBackend {
             entry.seeding = on;
         }
         self.inner.save_kept();
-        match (on, handle.is_paused()) {
-            (true, true) => session.unpause(&handle).await.map_err(not_found_or),
-            (false, false) => session.pause(&handle).await.map_err(not_found_or),
-            _ => Ok(()),
+        if on {
+            run(session, &handle).await.map_err(not_found_or)
+        } else {
+            pause_when_checked(session, &handle)
+                .await
+                .map_err(not_found_or)
         }
     }
 
@@ -798,10 +837,12 @@ impl Downloads for LibrqbitBackend {
             state.resumed = !paused;
             state.last_used = Instant::now();
         }
-        match (paused, handle.is_paused()) {
-            (false, true) => session.unpause(&handle).await.map_err(not_found_or),
-            (true, false) => session.pause(&handle).await.map_err(not_found_or),
-            _ => Ok(()),
+        if paused {
+            pause_when_checked(session, &handle)
+                .await
+                .map_err(not_found_or)
+        } else {
+            run(session, &handle).await.map_err(not_found_or)
         }
     }
 
