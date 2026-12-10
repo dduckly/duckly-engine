@@ -54,3 +54,4 @@ Short notes for choices the spec does not cover or that deviate from it.
 - [050: Audio format and channels in stream attributes](050-audio-attributes.md)
 - [051: Trailers](051-trailers.md)
 - [052: Tail prefetch, clean shutdown, downloads feed](052-tail-prefetch-shutdown-downloads-feed.md)
+- [053: Episode names from `name` as well as `title`](053-episode-names.md)

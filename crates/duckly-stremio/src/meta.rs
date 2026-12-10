@@ -99,6 +99,8 @@ struct RawHints {
 struct RawVideo {
     id: Option<Value>,
     title: Option<Value>,
+    /// Some addons send the episode's name here instead of in `title` (decision 053).
+    name: Option<Value>,
     released: Option<Value>,
     season: Option<Value>,
     episode: Option<Value>,
@@ -176,8 +178,13 @@ fn parse_videos(raw: Vec<Value>, warnings: &mut Vec<Warning>) -> Vec<VideoEntry>
             warnings.push(Warning::new(path, "missing `id`, episode skipped"));
             continue;
         };
-        let title =
-            text(item.title, &format!("{path}.title"), warnings).unwrap_or_else(|| id.clone());
+        // `title` as documented, else `name`; blank text counts as missing.
+        let named = |raw: Option<Value>, field: &str, warnings: &mut Vec<Warning>| {
+            text(raw, &format!("{path}.{field}"), warnings).filter(|t| !t.trim().is_empty())
+        };
+        let title = named(item.title, "title", warnings)
+            .or_else(|| named(item.name, "name", warnings))
+            .unwrap_or_else(|| id.clone());
         let mut entry = VideoEntry::new(id, title);
         entry.season = number(item.season, &format!("{path}.season"), warnings);
         entry.episode = number(item.episode, &format!("{path}.episode"), warnings);

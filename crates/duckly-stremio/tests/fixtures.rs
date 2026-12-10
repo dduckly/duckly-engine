@@ -366,6 +366,29 @@ fn meta_tolerates_odd_types_but_needs_id_and_name() {
 }
 
 #[test]
+fn episodes_named_in_name_instead_of_title_keep_their_names() {
+    let body = br#"{ "meta": { "id": "tt9", "type": "series", "name": "Show",
+        "videos": [
+            { "id": "tt9:1:1", "name": "Netherfield Park", "season": 1, "episode": 1 },
+            { "id": "tt9:1:2", "title": "Title wins", "name": "Name loses", "season": 1, "episode": 2 },
+            { "id": "tt9:1:3", "title": "  ", "name": "Blank title", "season": 1, "episode": 3 },
+            { "id": "tt9:1:4", "season": 1, "episode": 4 }
+        ] } }"#;
+    let parsed = parse_meta(body, &pid(), &ContentType::series()).expect("valid");
+    let titles: Vec<&str> = parsed
+        .value
+        .videos
+        .iter()
+        .map(|v| v.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Netherfield Park", "Title wins", "Blank title", "tt9:1:4"],
+        "title, then name, then the id"
+    );
+}
+
+#[test]
 fn trailers_come_from_both_fields_as_youtube_links() {
     let body = br#"{ "meta": { "id": "tt1", "name": "X",
         "trailerStreams": [ { "title": "Official", "ytId": "aaaaaaaaaaa" },
